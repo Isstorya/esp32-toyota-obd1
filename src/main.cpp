@@ -6,6 +6,7 @@
 #include <TFT_eSPI.h>
 #include <SPI.h>
 #include <Preferences.h>
+#include <errno.h>
 #include "config_tft.h"
 #include "obd_decoder.h"
 #include "storage.h"
@@ -19,10 +20,14 @@
 File allTimeFile;
 File sinceResetFile;
 File currentTripFile;
+char resetArchivePath[24] = {0};
+char tripArchivePath[24] = {0};
 bool sdReady = false;
 #endif
 #endif
 bool LoggingOn = false;
+bool sdFault = false;
+bool sdMissing = false;
 
 // Глобальные переменные
 Preferences preferences;
@@ -108,12 +113,14 @@ void IRAM_ATTR injectorTimerISR();
 bool initSDCard();
 bool initLogFiles();
 bool openAppendLog(File &file, const char *path);
-bool archiveSinceResetFile();
+bool archiveLogsForReset();
 bool archivePreviousTripFile();
-bool archiveCurrentTripFile();
-void writeLogHeader(File &file);
-void logData();
-void flushLogFiles();
+void closeLogFiles();
+void markSdFault(const char *reason);
+void rollbackLogsAfterFailedNvs();
+bool writeLogHeader(File &file);
+bool logData();
+bool flushLogFiles();
 #endif
 
 #if defined(DEMO_MODE)
@@ -179,17 +186,32 @@ void setup() {
   tft.setCursor(10, 60);
   tft.print("Initializing SD...");
   
-  if (initSDCard() && initLogFiles()) {
+  const bool sdCardOk = initSDCard();
+  if (sdCardOk && initLogFiles()) {
     LoggingOn = true;
+    sdFault = false;
+    sdMissing = false;
     Serial.println("SD карта инициализирована");
     tft.setCursor(10, 75);
     tft.setTextColor(COLOR_VALUE, COLOR_BG);
     tft.print("SD Card: OK");
   } else {
-    Serial.println("SD карта не найдена");
-    tft.setCursor(10, 75);
-    tft.setTextColor(COLOR_ERROR, COLOR_BG);
-    tft.print("SD Card: FAIL");
+    LoggingOn = false;
+    if (!sdCardOk) {
+      sdFault = false;
+      sdMissing = true;
+      Serial.println("SD карта не найдена");
+      tft.setCursor(10, 75);
+      tft.setTextColor(COLOR_ERROR, COLOR_BG);
+      tft.print("SD Card: FAIL");
+    } else {
+      sdFault = true;
+      sdMissing = false;
+      Serial.println("SD карта есть, но журналы не открылись");
+      tft.setCursor(10, 75);
+      tft.setTextColor(COLOR_ERROR, COLOR_BG);
+      tft.print("SD LOG: FAIL");
+    }
   }
   delay(1000);
 #endif
@@ -268,8 +290,13 @@ void loop() {
       drawScreenSelector();
     } else if (buttonPressCount >= 2) {
 #if defined(SDCARD_ENABLED) && !defined(DEMO_MODE)
-      flushLogFiles();
-      Serial.println("Логи записаны на SD");
+      if (sdReady) {
+        if (flushLogFiles()) {
+          Serial.println("Логи записаны на SD");
+        } else {
+          markSdFault("flush по кнопке не удался");
+        }
+      }
 #endif
     }
     buttonPressCount = 0;
@@ -375,12 +402,14 @@ void loop() {
   static unsigned long lastLogTime = 0;
   if (LoggingOn && sdReady && lastObdUpdateMs > 0 &&
       millis() - lastObdUpdateMs < 3000 && millis() - lastLogTime >= 1000) {
-    logData();
+    (void)logData();
     lastLogTime = millis();
   }
   static unsigned long lastLogFlush = 0;
   if (sdReady && millis() - lastLogFlush >= 3000) {
-    flushLogFiles();
+    if (!flushLogFiles()) {
+      markSdFault("не удалось сбросить CSV на SD");
+    }
     lastLogFlush = millis();
   }
 #endif
@@ -577,16 +606,24 @@ bool initSDCard() {
   return true;
 }
 
-void writeLogHeader(File &file) {
-  if (!file) return;
-  file.println("UPTIME_MS;INJ_MS;IGN_DEG;IAC_PCT;RPM;AIR_GS;ECT_C;TPS_PCT;SPEED_KMH;O2;LPH;LP100;TRIP_KM;TRIP_TIME_MS;SESSION_KM;SESSION_TIME_MS;SESSION_FUEL_L;ALLTIME_KM;ALLTIME_TIME_MS;ALLTIME_FUEL_L");
-  file.flush();
+bool writeLogHeader(File &file) {
+  static const char header[] =
+      "UPTIME_MS;INJ_MS;IGN_DEG;IAC_PCT;RPM;AIR_GS;ECT_C;TPS_PCT;SPEED_KMH;O2;LPH;LP100;TRIP_KM;TRIP_TIME_MS;SESSION_KM;SESSION_TIME_MS;SESSION_FUEL_L;ALLTIME_KM;ALLTIME_TIME_MS;ALLTIME_FUEL_L\r\n";
+  if (!file) return false;
+  errno = 0;
+  const bool ok = file.write((const uint8_t *)header, sizeof(header) - 1) ==
+                  sizeof(header) - 1;
+  if (ok) file.flush();
+  return ok && errno == 0;
 }
 
 bool openAppendLog(File &file, const char *path) {
   file = SD.open(path, FILE_APPEND);
   if (!file) return false;
-  if (file.size() == 0) writeLogHeader(file);
+  if (file.size() == 0 && !writeLogHeader(file)) {
+    file.close();
+    return false;
+  }
   return true;
 }
 
@@ -605,6 +642,8 @@ bool initLogFiles() {
   }
 
   sdReady = true;
+  sdFault = false;
+  sdMissing = false;
   Serial.println("Логи: ALLTIME.CSV, SINCE_RESET.CSV, CURRENT_TRIP.CSV");
   return true;
 }
@@ -615,7 +654,8 @@ bool archivePreviousTripFile() {
 
   char archivePath[24];
   for (uint16_t index = 1; index <= 9999; ++index) {
-    snprintf(archivePath, sizeof(archivePath), "/TRIP_%04u.CSV", index);
+    snprintf(archivePath, sizeof(archivePath), "/TRIP_%04u.CSV",
+             (unsigned)index);
     if (!SD.exists(archivePath)) {
       if (SD.rename(currentPath, archivePath)) {
         Serial.printf("Предыдущая поездка сохранена: %s\n", archivePath);
@@ -627,104 +667,168 @@ bool archivePreviousTripFile() {
   return false;
 }
 
-bool archiveCurrentTripFile() {
-  const char *currentPath = "/CURRENT_TRIP.CSV";
-  if (!sdReady || !currentTripFile) return false;
-  flushLogFiles();
+void closeLogFiles() {
+  if (allTimeFile) allTimeFile.close();
+  if (sinceResetFile) sinceResetFile.close();
+  if (currentTripFile) currentTripFile.close();
+}
+
+void markSdFault(const char *reason) {
+  if (!sdFault) {
+    Serial.printf("SD ERROR: %s\n", reason);
+  }
+  sdFault = true;
+  sdMissing = false;
+  sdReady = false;
+  LoggingOn = false;
+  closeLogFiles();
+}
+
+bool findArchivePath(const char *prefix, char *path, size_t pathSize) {
+  for (uint16_t index = 1; index <= 9999; ++index) {
+    snprintf(path, pathSize, "/%s_%04u.CSV", prefix, (unsigned)index);
+    if (!SD.exists(path)) return true;
+  }
+  return false;
+}
+
+bool reopenCurrentLogs() {
+  const bool resetOk = openAppendLog(sinceResetFile, "/SINCE_RESET.CSV");
+  const bool tripOk = openAppendLog(currentTripFile, "/CURRENT_TRIP.CSV");
+  if (!resetOk || !tripOk) {
+    markSdFault("не удалось переоткрыть текущие CSV");
+    return false;
+  }
+  return true;
+}
+
+bool archiveLogsForReset() {
+  if (!sdReady || !sinceResetFile || !currentTripFile) return false;
+  resetArchivePath[0] = '\0';
+  tripArchivePath[0] = '\0';
+  if (!flushLogFiles()) {
+    markSdFault("flush перед сбросом не удался");
+    return false;
+  }
+
+  char resetPath[24];
+  char tripPath[24];
+  if (!findArchivePath("RESET", resetPath, sizeof(resetPath)) ||
+      !findArchivePath("TRIP", tripPath, sizeof(tripPath))) {
+    Serial.println("Сброс отменён: нет свободного имени архива");
+    return false;
+  }
+
+  sinceResetFile.close();
   currentTripFile.close();
 
-  char archivePath[24];
-  bool archiveNameAvailable = false;
-  for (uint16_t index = 1; index <= 9999; ++index) {
-    snprintf(archivePath, sizeof(archivePath), "/TRIP_%04u.CSV", index);
-    if (!SD.exists(archivePath)) {
-      archiveNameAvailable = true;
-      break;
-    }
-  }
-  if (!archiveNameAvailable || !SD.rename(currentPath, archivePath)) {
-    currentTripFile = SD.open(currentPath, FILE_APPEND);
+  if (!SD.rename("/SINCE_RESET.CSV", resetPath)) {
+    Serial.println("Сброс отменён: не удалось переименовать SINCE_RESET.CSV");
+    if (!reopenCurrentLogs()) return false;
     return false;
   }
 
-  if (!openAppendLog(currentTripFile, currentPath)) return false;
-  Serial.printf("Текущая поездка сохранена: %s\n", archivePath);
-  return true;
-}
-
-void writeLogRow(File &file) {
-  if (!file) return;
-
-  file.print(millis()); file.print(';');
-  file.print(getOBDdata(OBD_INJ), 2); file.print(';');
-  file.print(getOBDdata(OBD_IGN), 1); file.print(';');
-  file.print(getOBDdata(OBD_IAC), 1); file.print(';');
-  file.print(getOBDdata(OBD_RPM), 0); file.print(';');
-  file.print(getOBDdata(OBD_MAP), 1); file.print(';');
-  file.print(getOBDdata(OBD_ECT), 1); file.print(';');
-  file.print(getOBDdata(OBD_TPS), 1); file.print(';');
-  file.print(getOBDdata(OBD_SPD), 0); file.print(';');
-  file.print(getOBDdata(OBD_OXSENS), 2); file.print(';');
-  file.print(LPH, 2); file.print(';');
-  file.print(LPK, 2); file.print(';');
-  file.print(current_run, 3); file.print(';');
-  file.print(current_time); file.print(';');
-  file.print(since_reset_run, 3); file.print(';');
-  file.print(since_reset_time); file.print(';');
-  file.print(since_reset_fuel_consumption, 3); file.print(';');
-  file.print(total_run, 3); file.print(';');
-  file.print(total_time); file.print(';');
-  file.print(total_obd_fuel_consumption, 3);
-  file.println();
-}
-
-void logData() {
-  if (!sdReady) return;
-  writeLogRow(allTimeFile);
-  writeLogRow(sinceResetFile);
-  writeLogRow(currentTripFile);
-}
-
-void flushLogFiles() {
-  if (allTimeFile) allTimeFile.flush();
-  if (sinceResetFile) sinceResetFile.flush();
-  if (currentTripFile) currentTripFile.flush();
-}
-
-bool archiveSinceResetFile() {
-  if (!sdReady || !sinceResetFile) return false;
-  flushLogFiles();
-  sinceResetFile.close();
-
-  char archivePath[24];
-  bool archiveNameAvailable = false;
-  for (uint16_t index = 1; index <= 9999; ++index) {
-    snprintf(archivePath, sizeof(archivePath), "/RESET_%04u.CSV", index);
-    if (!SD.exists(archivePath)) {
-      archiveNameAvailable = true;
-      break;
+  if (!SD.rename("/CURRENT_TRIP.CSV", tripPath)) {
+    const bool rolledBack = SD.rename(resetPath, "/SINCE_RESET.CSV");
+    Serial.printf("Сброс отменён: CURRENT_TRIP.CSV; откат %s\n",
+                  rolledBack ? "успешен" : "НЕ УДАЛСЯ");
+    if (!rolledBack) {
+      markSdFault("откат RESET-архива не удался");
+      return false;
     }
-  }
-  if (!archiveNameAvailable || !SD.rename("/SINCE_RESET.CSV", archivePath)) {
-    sinceResetFile = SD.open("/SINCE_RESET.CSV", FILE_APPEND);
+    if (!reopenCurrentLogs()) return false;
     return false;
   }
 
-  if (!openAppendLog(sinceResetFile, "/SINCE_RESET.CSV")) return false;
-  Serial.printf("Предыдущий период сохранён: %s\n", archivePath);
+  if (!reopenCurrentLogs()) return false;
+  snprintf(resetArchivePath, sizeof(resetArchivePath), "%s", resetPath);
+  snprintf(tripArchivePath, sizeof(tripArchivePath), "%s", tripPath);
+  Serial.printf("Сброс: %s, %s\n", resetPath, tripPath);
   return true;
+}
+
+void rollbackLogsAfterFailedNvs() {
+  if (!sdReady || resetArchivePath[0] == '\0' || tripArchivePath[0] == '\0') {
+    return;
+  }
+
+  if (sinceResetFile) sinceResetFile.close();
+  if (currentTripFile) currentTripFile.close();
+  SD.remove("/SINCE_RESET.CSV");
+  SD.remove("/CURRENT_TRIP.CSV");
+
+  const bool resetOk = SD.rename(resetArchivePath, "/SINCE_RESET.CSV");
+  const bool tripOk = SD.rename(tripArchivePath, "/CURRENT_TRIP.CSV");
+  if (!resetOk || !tripOk) {
+    markSdFault("не удалось вернуть журналы после ошибки NVS");
+    return;
+  }
+
+  if (!reopenCurrentLogs()) return;
+  resetArchivePath[0] = '\0';
+  tripArchivePath[0] = '\0';
+  Serial.println("NVS не очищена: журналы возвращены на место");
+}
+
+bool writeLogRow(File &file) {
+  if (!file) return false;
+
+  char line[320];
+  const int len = snprintf(
+      line, sizeof(line),
+      "%lu;%.2f;%.1f;%.1f;%.0f;%.1f;%.1f;%.1f;%.0f;%.2f;%.2f;%.2f;"
+      "%.3f;%lu;%.3f;%lu;%.3f;%.3f;%lu;%.3f\r\n",
+      millis(),
+      getOBDdata(OBD_INJ), getOBDdata(OBD_IGN), getOBDdata(OBD_IAC),
+      getOBDdata(OBD_RPM), getOBDdata(OBD_MAP), getOBDdata(OBD_ECT),
+      getOBDdata(OBD_TPS), getOBDdata(OBD_SPD), getOBDdata(OBD_OXSENS),
+      LPH, LPK, current_run, current_time, since_reset_run, since_reset_time,
+      since_reset_fuel_consumption, total_run, total_time,
+      total_obd_fuel_consumption);
+
+  if (len <= 0 || (size_t)len >= sizeof(line)) return false;
+  errno = 0;
+  const size_t written = file.write((const uint8_t *)line, (size_t)len);
+  return written == (size_t)len && errno == 0;
+}
+
+bool logData() {
+  if (!sdReady) return false;
+  if (!writeLogRow(allTimeFile) || !writeLogRow(sinceResetFile) ||
+      !writeLogRow(currentTripFile)) {
+    markSdFault("не удалось записать CSV");
+    return false;
+  }
+  return true;
+}
+
+bool flushOne(File &file) {
+  if (!file) return false;
+  errno = 0;
+  file.flush();
+  // File::flush() в arduino-esp32 не возвращает результат, поэтому
+  // проверяем errno после fflush/fsync внутри VFS.
+  return errno == 0;
+}
+
+bool flushLogFiles() {
+  bool ok = true;
+  if (allTimeFile && !flushOne(allTimeFile)) ok = false;
+  if (sinceResetFile && !flushOne(sinceResetFile)) ok = false;
+  if (currentTripFile && !flushOne(currentTripFile)) ok = false;
+  return ok;
 }
 #endif
 
 void clearData() {
 #if defined(SDCARD_ENABLED) && !defined(DEMO_MODE)
-  if (!sdReady || !archiveSinceResetFile() || !archiveCurrentTripFile()) {
+  if (!sdReady || !archiveLogsForReset()) {
     tft.fillScreen(COLOR_BG);
     tft.setTextColor(COLOR_ERROR, COLOR_BG);
     tft.setTextSize(1);
     tft.setCursor(12, 64);
     tft.print("SD ERROR - RESET ABORTED");
-    Serial.println("Сброс отменён: не удалось заархивировать SINCE_RESET.CSV");
+    Serial.println("Сброс отменён: не удалось заархивировать журналы");
     delay(1500);
     return;
   }
@@ -732,6 +836,9 @@ void clearData() {
 
 #if !defined(DEMO_MODE)
   if (!preferences.clear()) {
+#if defined(SDCARD_ENABLED) && !defined(DEMO_MODE)
+    rollbackLogsAfterFailedNvs();
+#endif
     tft.fillScreen(COLOR_BG);
     tft.setTextColor(COLOR_ERROR, COLOR_BG);
     tft.setTextSize(1);
@@ -741,6 +848,10 @@ void clearData() {
     delay(1500);
     return;
   }
+#if defined(SDCARD_ENABLED) && !defined(DEMO_MODE)
+  resetArchivePath[0] = '\0';
+  tripArchivePath[0] = '\0';
+#endif
 #endif
 
   tft.fillScreen(COLOR_BG);

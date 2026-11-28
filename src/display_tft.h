@@ -18,6 +18,8 @@ extern float avg_speed, total_avg_speed;
 extern unsigned long current_time, total_time;
 extern float current_consumption_inj;
 extern bool LoggingOn;
+extern bool sdFault;
+extern bool sdMissing;
 
 // Инициализация дисплея
 void initDisplay() {
@@ -79,6 +81,24 @@ void drawParameter(int x, int y, const char* label, float value, const char* uni
   tft.print(unit);
 }
 
+// Статус SD в правом верхнем углу: запись идёт или произошла ошибка.
+void drawStorageStatus() {
+  tft.setTextSize(1);
+  if (sdFault) {
+    tft.setTextColor(COLOR_ERROR, COLOR_BG);
+    tft.setCursor(90, 5);
+    tft.print("SD ERR");
+  } else if (sdMissing) {
+    tft.setTextColor(COLOR_WARN, COLOR_BG);
+    tft.setCursor(96, 5);
+    tft.print("NO SD");
+  } else if (LoggingOn) {
+    tft.setTextColor(COLOR_ERROR, COLOR_BG);
+    tft.setCursor(100, 5);
+    tft.print("REC");
+  }
+}
+
 // Прототипы функций экранов (объявления)
 void DrawCurrentFuelConsumption();
 void DrawTotalFuelConsumption();
@@ -110,11 +130,7 @@ void DrawCurrentFuelConsumption() {
   tft.setCursor(5, 5);
   tft.print("CURRENT TRIP");
   
-  if (LoggingOn) {
-    tft.setTextColor(COLOR_ERROR, COLOR_BG);
-    tft.setCursor(100, 5);
-    tft.print("REC");
-  }
+  drawStorageStatus();
   
   // Разделитель
   tft.drawLine(0, 18, 128, 18, COLOR_GRAY);
@@ -188,11 +204,7 @@ void DrawTotalFuelConsumption() {
   tft.setCursor(5, 5);
   tft.print("TOTAL STATS");
   
-  if (LoggingOn) {
-    tft.setTextColor(COLOR_ERROR, COLOR_BG);
-    tft.setCursor(100, 5);
-    tft.print("REC");
-  }
+  drawStorageStatus();
   
   tft.drawLine(0, 18, 128, 18, COLOR_GRAY);
   
@@ -215,11 +227,7 @@ void drawTimeDistance() {
   tft.setCursor(5, 5);
   tft.print("TRIP INFO");
   
-  if (LoggingOn) {
-    tft.setTextColor(COLOR_ERROR, COLOR_BG);
-    tft.setCursor(100, 5);
-    tft.print("REC");
-  }
+  drawStorageStatus();
   
   tft.drawLine(0, 18, 128, 18, COLOR_GRAY);
   
@@ -242,11 +250,7 @@ void drawAllData() {
   tft.setCursor(5, 5);
   tft.print("ENGINE DATA");
   
-  if (LoggingOn) {
-    tft.setTextColor(COLOR_ERROR, COLOR_BG);
-    tft.setCursor(100, 5);
-    tft.print("REC");
-  }
+  drawStorageStatus();
   
   tft.drawLine(0, 18, 128, 18, COLOR_GRAY);
   
@@ -336,11 +340,7 @@ void drawExtraData() {
   tft.setCursor(5, 5);
   tft.print("SYSTEM FLAGS");
   
-  if (LoggingOn) {
-    tft.setTextColor(COLOR_ERROR, COLOR_BG);
-    tft.setCursor(100, 5);
-    tft.print("REC");
-  }
+  drawStorageStatus();
   
   tft.drawLine(0, 18, 128, 18, COLOR_GRAY);
   
@@ -402,11 +402,7 @@ void drawGraphScreen() {
   tft.setCursor(5, 5);
   tft.print("RPM GRAPH");
   
-  if (LoggingOn) {
-    tft.setTextColor(COLOR_ERROR, COLOR_BG);
-    tft.setCursor(100, 5);
-    tft.print("REC");
-  }
+  drawStorageStatus();
   
   tft.drawLine(0, 18, 128, 18, COLOR_GRAY);
   
