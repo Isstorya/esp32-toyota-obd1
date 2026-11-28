@@ -23,7 +23,7 @@ extern volatile uint32_t ToyotaPacketCount, ToyotaErrorCount;
 extern volatile uint8_t ToyotaID;
 extern volatile uint16_t ToyotaFailBit;
 extern unsigned long lastObdUpdateMs;
-extern float current_consumption_inj;
+extern volatile float current_consumption_inj;
 extern bool LoggingOn;
 extern bool sdFault;
 extern bool sdMissing;

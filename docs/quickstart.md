@@ -31,6 +31,17 @@ pio device monitor -b 115200
 
 Готовый бинарник появляется в `.pio/build/esp32dev_tft/firmware.bin`.
 
+Дополнительные окружения:
+
+```bash
+pio run -e esp32dev_tft_demo       # DEMO_MODE
+pio run -e esp32dev_tft_injector   # INJECTOR_ENABLED
+pio test -e native                 # тесты декодера на хосте
+```
+
+Для `native` на Windows нужен host-компилятор `gcc/g++` (MSYS2/MinGW);
+в CI тесты запускаются на Ubuntu.
+
 ## 2. Настройка
 
 Основные параметры находятся в [`src/config_tft.h`](../src/config_tft.h):

@@ -22,8 +22,8 @@ extern unsigned long since_reset_time;
 extern float since_reset_obd_inj_dur;
 
 #if defined(INJECTOR_ENABLED)
-extern float total_duration_inj;
-extern float total_consumption_inj;
+extern volatile float total_duration_inj;
+extern volatile float total_consumption_inj;
 #endif
 
 // Чтение сохраненных данных из Preferences

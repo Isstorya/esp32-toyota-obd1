@@ -82,6 +82,14 @@ TFT-дисплее, пишет журналы на SD-карту и отдаёт
    pio device monitor -b 115200
    ```
 
+   Проверки для разработки:
+
+   ```bash
+   pio test -e native                 # тесты декодера
+   pio run -e esp32dev_tft_demo       # DEMO_MODE
+   pio run -e esp32dev_tft_injector   # INJECTOR_ENABLED
+   ```
+
 4. Подключите ESP32 к автомобилю, замкните `E1 + TE1 + TE2` в диагностическом
    разъёме и включите зажигание.
 5. После загрузки подключитесь к Wi-Fi сети `Toyota-OBD` (пароль
@@ -141,8 +149,10 @@ esp32-toyota-obd/
 │   ├── config_tft.h     # Настройки автомобиля, пинов и Wi-Fi
 │   ├── display_tft.h    # Экраны TFT
 │   ├── obd_decoder.h    # Декодирование протокола Toyota OBD1
+│   ├── obd_decoder.cpp  # Чистые формулы декодера
 │   ├── storage.h        # Preferences/NVS
 │   └── web_ui.h         # Wi-Fi панель и HTTP API
+├── test/                # Native-тесты декодера
 ├── docs/                # Актуальная документация
 │   └── archive/         # Старые руководства (OLED и Arduino IDE)
 ├── legacy/              # Исходный Arduino-проект и исторические материалы

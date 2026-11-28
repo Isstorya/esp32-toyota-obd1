@@ -51,7 +51,7 @@
 | `src/main.cpp` | `setup()`/`loop()`, OBD-ISR, кнопка, расчёты, SD-логирование, NVS |
 | `src/config_tft.h` | пины, `Ncyl`, `Ls`, Wi-Fi, `DEMO_MODE`, `INJECTOR_ENABLED` |
 | `src/display_tft.h` | 8 экранов TFT, график RPM, период, диагностика и нижний статус-бар |
-| `src/obd_decoder.h` | `getOBDdata()` и формулы протокола |
+| `src/obd_decoder.h` / `src/obd_decoder.cpp` | `getOBDdata()`/`decodeObdValue()` и формулы протокола |
 | `src/storage.h` | чтение/сохранение накоплений в NVS |
 | `src/web_ui.h` | HTML-панель и `GET /api/live` |
 | `platformio.ini` | окружение `esp32dev_tft`, флаги TFT_eSPI и SD |
@@ -99,6 +99,9 @@ VF1 → ISR obdChangeState() → ToyotaData[] → obdSnapshot[]
 pio run -e esp32dev_tft                 # обязательная сборка
 pio run -e esp32dev_tft -t upload       # только с разрешения пользователя
 pio device monitor -b 115200            # только с разрешения пользователя
+pio test -e native                      # тесты декодера
+pio run -e esp32dev_tft_demo            # проверка DEMO_MODE
+pio run -e esp32dev_tft_injector        # проверка INJECTOR_ENABLED
 ```
 
 Статические проверки документации:

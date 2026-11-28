@@ -14,7 +14,7 @@
 | `src/main.cpp` | boot, OBD ISR, button, trip math, SD logs, NVS |
 | `src/config_tft.h` | pins, `Ncyl`, `Ninjection`, `Ls`, Wi-Fi, feature flags |
 | `src/display_tft.h` | eight TFT screens, RPM graph, period and diagnostics |
-| `src/obd_decoder.h` | `getOBDdata()` formulas and flags |
+| `src/obd_decoder.h` / `.cpp` | `getOBDdata()`/`decodeObdValue()` formulas and flags |
 | `src/storage.h` | `ReadPreferences()` / `SavePreferences()` |
 | `src/web_ui.h` | embedded HTML and `GET /api/live` |
 | `platformio.ini` | TFT driver, pins, SD flag, upload/monitor speed |

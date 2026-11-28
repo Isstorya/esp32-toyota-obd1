@@ -179,10 +179,9 @@ void setup() {
   pinMode(INJECTOR_PIN, INPUT);
   attachInterrupt(digitalPinToInterrupt(INJECTOR_PIN), injectorISR, CHANGE);
 
-  injectorTimer = timerBegin(0, 80, true);
-  timerAttachInterrupt(injectorTimer, &injectorTimerISR, true);
-  timerAlarmWrite(injectorTimer, 1000000, true);
-  timerAlarmEnable(injectorTimer);
+  injectorTimer = timerBegin(1000000);
+  timerAttachInterrupt(injectorTimer, &injectorTimerISR);
+  timerAlarm(injectorTimer, 1000000, true, 0);
 #endif
 
 #if defined(SDCARD_ENABLED) && !defined(DEMO_MODE)
@@ -282,6 +281,10 @@ void clearButtonPressCount() {
   portENTER_CRITICAL(&buttonMux);
   buttonPressCount = 0;
   portEXIT_CRITICAL(&buttonMux);
+}
+
+float getOBDdata(uint8_t OBDdataIDX) {
+  return decodeObdValue(OBDdataIDX, obdSnapshot, obdSnapshotLen);
 }
 
 void loop() {
@@ -429,12 +432,12 @@ void loop() {
       float rpm = getOBDdata(OBD_RPM);
       float inj = getOBDdata(OBD_INJ);
 
-      // Литры в час: INJ(мс) * RPM * Ls(л/с) * (Ncyl * Ninjection * 30 / 1000)
-      const float fuelFlowFactor = Ncyl * Ninjection * 0.03f;
+      // Литры в час: INJ(мс) * RPM * Ls(л/с) * коэффициент цилиндров
+      const float fuelFactor = fuelFlowFactor(Ncyl, Ninjection);
       if (speed > 1) {
-        LPK = 100.0 / speed * (inj * rpm * Ls * fuelFlowFactor);
+        LPK = 100.0 / speed * (inj * rpm * Ls * fuelFactor);
       }
-      LPH = inj * rpm * Ls * fuelFlowFactor;
+      LPH = inj * rpm * Ls * fuelFactor;
 
       t = new_t;
     }
@@ -452,7 +455,8 @@ void loop() {
   }
 
 #if !defined(DEMO_MODE)
-  if (obdFieldValid(OBD_SPD) && getOBDdata(OBD_SPD) == 0 && !flagNulSpeed) {
+  if (obdFieldValid(OBD_SPD, obdSnapshotLen) && getOBDdata(OBD_SPD) == 0 &&
+      !flagNulSpeed) {
     SavePreferences();
     flagNulSpeed = true;
   }

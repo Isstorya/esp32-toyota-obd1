@@ -35,6 +35,15 @@ jobs:
       - name: Check documentation links
         run: python tools/check-links.py
 
+      - name: Run native decoder tests
+        run: pio test -e native
+
+      - name: Build esp32dev_tft_demo
+        run: pio run -e esp32dev_tft_demo
+
+      - name: Build esp32dev_tft_injector
+        run: pio run -e esp32dev_tft_injector
+
       - name: Build esp32dev_tft
         run: pio run -e esp32dev_tft
 

@@ -4,7 +4,13 @@
 
 ```bash
 pio run -e esp32dev_tft
+pio run -e esp32dev_tft_demo
+pio run -e esp32dev_tft_injector
+pio test -e native
 ```
+
+`pio test -e native` требует host-компилятор `gcc/g++`. Если его нет, напиши
+`NOT RUN` и причину; CI запускает тест на Ubuntu.
 
 Success criteria:
 
