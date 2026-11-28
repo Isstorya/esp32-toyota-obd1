@@ -1,0 +1,38 @@
+# Игнорировать временные файлы Arduino IDE
+*.elf
+*.bin
+*.hex
+*.map
+
+# Игнорировать PlatformIO
+.pio/
+.vscode/
+.pioenvs/
+.piolibdeps/
+
+# Игнорировать системные файлы
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# Игнорировать backup файлы
+*.bak
+*.old
+*.backup
+
+# Игнорировать логи
+*.log
+
+# Игнорировать IDE файлы
+.idea/
+*.iml
+.vscode/settings.json
+
+# Оставить только исходники
+!*.ino
+!*.h
+!*.cpp
+!*.md
+!platformio.ini

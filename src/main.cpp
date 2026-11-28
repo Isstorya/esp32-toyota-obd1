@@ -1,0 +1,743 @@
+// Toyota OBD1 Scanner для ESP32 - TFT версия - PlatformIO
+// TFT 128x160 ST7735 + SD карта
+// Портировано для Toyota Vista SV30 1993 года
+
+#include <Arduino.h>
+#include <TFT_eSPI.h>
+#include <SPI.h>
+#include <Preferences.h>
+#include "config_tft.h"
+#include "obd_decoder.h"
+#include "storage.h"
+#include "display_tft.h"
+#include "web_ui.h"
+
+#if defined(SDCARD_ENABLED)
+#include "FS.h"
+#include "SD.h"
+#if !defined(DEMO_MODE)
+File allTimeFile;
+File sinceResetFile;
+File currentTripFile;
+bool sdReady = false;
+#endif
+#endif
+bool LoggingOn = false;
+
+// Глобальные переменные
+Preferences preferences;
+TFT_eSPI tft = TFT_eSPI();
+
+// Кнопка переключения экранов
+volatile bool buttonPressed = false;
+volatile unsigned long lastButtonTime = 0;
+volatile int buttonPressCount = 0;
+
+// Данные OBD
+volatile uint8_t ToyotaNumBytes = 0;
+volatile uint8_t ToyotaID = 0;
+volatile uint8_t ToyotaData[TOYOTA_MAX_BYTES] = {0};
+volatile uint16_t ToyotaFailBit = 0;
+unsigned long t = 0;
+unsigned long lastObdUpdateMs = 0;
+
+// Статистика поездки
+float current_run = 0;
+float total_run = 0;
+float total_avg_speed = 0;
+float avg_speed = 0;
+unsigned long current_time = 0;
+unsigned long total_time = 0;
+unsigned long since_reset_time = 0;
+float since_reset_run = 0;
+float since_reset_avg_speed = 0;
+float since_reset_obd_inj_dur = 0;
+float since_reset_fuel_consumption = 0;
+float since_reset_avg_fuel_consumption = 0;
+
+// Расход топлива по OBD
+float cycle_obd_inj_dur = 0;
+float trip_obd_inj_dur = 0;
+float total_obd_inj_dur = 0;
+float trip_obd_fuel_consumption = 0;
+float total_obd_fuel_consumption = 0;
+float trip_obd_avg_fuel_consumption = 0;
+float total_obd_avg_fuel_consumption = 0;
+float LPK = 0;
+float LPH = 0;
+
+// Параметры форсунок (опционально)
+#if defined(INJECTOR_ENABLED)
+volatile unsigned long Injector_Open_Duration = 0;
+volatile unsigned long INJ_TIME = 0;
+volatile unsigned long InjectorTime1 = 0;
+volatile unsigned long InjectorTime2 = 0;
+volatile uint32_t num_injection = 0;
+volatile float total_duration_inj = 0;
+volatile float current_duration_inj = 0;
+volatile float total_consumption_inj = 0;
+volatile float current_consumption_inj = 0;
+float LPH_INJ = 0;
+hw_timer_t *injectorTimer = NULL;
+#endif
+
+byte CurrentDisplayIDX = 1;
+bool flagNulSpeed = true;
+
+// Прототипы функций
+void IRAM_ATTR obdChangeState();
+void IRAM_ATTR buttonISR();
+void ReadPreferences();
+void SavePreferences();
+void clearData();
+
+#if defined(INJECTOR_ENABLED)
+void IRAM_ATTR injectorISR();
+void IRAM_ATTR injectorTimerISR();
+#endif
+
+#if defined(SDCARD_ENABLED) && !defined(DEMO_MODE)
+bool initSDCard();
+bool initLogFiles();
+bool openAppendLog(File &file, const char *path);
+bool archiveSinceResetFile();
+bool archivePreviousTripFile();
+bool archiveCurrentTripFile();
+void writeLogHeader(File &file);
+void logData();
+void flushLogFiles();
+#endif
+
+#if defined(DEMO_MODE)
+void updateDemoData();
+#endif
+
+void setup() {
+  Serial.begin(115200);
+  Serial.println("Toyota OBD1 Scanner TFT Edition");
+  Serial.println("Инициализация...");
+
+  // NVS хранит накопительные значения только в рабочем режиме.
+#if !defined(DEMO_MODE)
+  preferences.begin("toyota-obd", false);
+  ReadPreferences();
+#else
+  Serial.println("DEMO_MODE: накопления NVS не загружаются и не сохраняются");
+#endif
+  total_obd_fuel_consumption = total_obd_inj_dur * Ls / 1000.0;
+  total_obd_avg_fuel_consumption = total_run > 0.01
+      ? 100.0 * total_obd_fuel_consumption / total_run : 0;
+  total_avg_speed = total_time > 0
+      ? total_run / (float)total_time * 3600000.0 : 0;
+  since_reset_fuel_consumption = since_reset_obd_inj_dur * Ls / 1000.0;
+  since_reset_avg_fuel_consumption = since_reset_run > 0.01
+      ? 100.0 * since_reset_fuel_consumption / since_reset_run : 0;
+  since_reset_avg_speed = since_reset_time > 0
+      ? since_reset_run / (float)since_reset_time * 3600000.0 : 0;
+
+  // Инициализация TFT дисплея
+  initDisplay();
+
+  // Веб-панель телефона работает через собственную Wi-Fi точку доступа ESP32.
+  webUiBegin();
+
+  // Настройка пинов
+  pinMode(LED_PIN, OUTPUT);
+  pinMode(ENGINE_DATA_PIN, INPUT);
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+
+  // В демо-режиме вход OBD инициализировать не нужно.
+#if !defined(DEMO_MODE)
+  attachInterrupt(digitalPinToInterrupt(ENGINE_DATA_PIN), obdChangeState, CHANGE);
+#endif
+
+  // Настройка прерывания для кнопки
+  attachInterrupt(digitalPinToInterrupt(BUTTON_PIN), buttonISR, FALLING);
+
+#if defined(INJECTOR_ENABLED)
+  pinMode(INJECTOR_PIN, INPUT);
+  attachInterrupt(digitalPinToInterrupt(INJECTOR_PIN), injectorISR, CHANGE);
+
+  injectorTimer = timerBegin(0, 80, true);
+  timerAttachInterrupt(injectorTimer, &injectorTimerISR, true);
+  timerAlarmWrite(injectorTimer, 1000000, true);
+  timerAlarmEnable(injectorTimer);
+#endif
+
+#if defined(SDCARD_ENABLED) && !defined(DEMO_MODE)
+  tft.fillScreen(COLOR_BG);
+  tft.setTextColor(COLOR_TEXT, COLOR_BG);
+  tft.setTextSize(1);
+  tft.setCursor(10, 60);
+  tft.print("Initializing SD...");
+  
+  if (initSDCard() && initLogFiles()) {
+    LoggingOn = true;
+    Serial.println("SD карта инициализирована");
+    tft.setCursor(10, 75);
+    tft.setTextColor(COLOR_VALUE, COLOR_BG);
+    tft.print("SD Card: OK");
+  } else {
+    Serial.println("SD карта не найдена");
+    tft.setCursor(10, 75);
+    tft.setTextColor(COLOR_ERROR, COLOR_BG);
+    tft.print("SD Card: FAIL");
+  }
+  delay(1000);
+#endif
+
+  t = millis();
+  CurrentDisplayIDX = 1;
+
+  Serial.println("Инициализация завершена");
+  Serial.print("Общий пробег: ");
+  Serial.print(total_run, 2);
+  Serial.println(" км");
+  
+  tft.fillScreen(COLOR_BG);
+  tft.setTextColor(COLOR_VALUE, COLOR_BG);
+  tft.setTextSize(1);
+  tft.setCursor(20, 60);
+  tft.print("Ready!");
+  tft.setCursor(10, 75);
+#if defined(DEMO_MODE)
+  tft.print("DEMO MODE");
+  Serial.println("ДЕМО-режим: используются синтетические данные, OBD и SD отключены");
+#else
+  tft.print("Waiting for OBD...");
+#endif
+  delay(1000);
+}
+
+void loop() {
+  unsigned long new_t;
+  unsigned int diff_t;
+
+  webUiHandleClient();
+
+  // Ждём окончания окна двойного нажатия, затем обрабатываем действие.
+  static bool longPressHandled = false;
+  const unsigned long now = millis();
+  if (digitalRead(BUTTON_PIN) == LOW && !longPressHandled &&
+      now - lastButtonTime >= 2000) {
+    clearData();
+    buttonPressCount = 0;
+    longPressHandled = true;
+  }
+  if (digitalRead(BUTTON_PIN) == HIGH) {
+    longPressHandled = false;
+  }
+
+  if (buttonPressCount > 0 && now - lastButtonTime > 350) {
+    if (buttonPressCount == 1) {
+      CurrentDisplayIDX++;
+      if (CurrentDisplayIDX > 6) CurrentDisplayIDX = 1;
+      drawScreenSelector();
+    } else if (buttonPressCount >= 2) {
+#if defined(SDCARD_ENABLED) && !defined(DEMO_MODE)
+      flushLogFiles();
+      Serial.println("Логи записаны на SD");
+#endif
+    }
+    buttonPressCount = 0;
+    buttonPressed = false;
+  }
+
+#if defined(DEMO_MODE)
+  static unsigned long lastDemoUpdate = 0;
+  if (millis() - lastDemoUpdate >= 250) {
+    updateDemoData();
+    lastDemoUpdate = millis();
+  }
+  static unsigned long lastDemoLog = 0;
+  if (millis() - lastDemoLog >= 1000) {
+    Serial.printf("DEMO data: RPM=%0.0f SPD=%0.0f ECT=%0.1f TPS=%0.1f\n",
+                  getOBDdata(OBD_RPM), getOBDdata(OBD_SPD),
+                  getOBDdata(OBD_ECT), getOBDdata(OBD_TPS));
+    lastDemoLog = millis();
+  }
+#endif
+
+  // Обработка данных OBD
+  if (ToyotaNumBytes > 0) {
+    new_t = millis();
+    lastObdUpdateMs = new_t;
+    
+    if (new_t > t) {
+      diff_t = new_t - t;
+
+      cycle_obd_inj_dur = getOBDdata(OBD_RPM) / 60000.0 * Ncyl * Ninjection * 
+                          (float)diff_t * getOBDdata(OBD_INJ) / 2.0;
+
+      current_run += (float)diff_t / 3600000.0 * getOBDdata(OBD_SPD);
+      total_run += (float)diff_t / 3600000.0 * getOBDdata(OBD_SPD);
+      since_reset_run += (float)diff_t / 3600000.0 * getOBDdata(OBD_SPD);
+
+      trip_obd_inj_dur += cycle_obd_inj_dur;
+      total_obd_inj_dur += cycle_obd_inj_dur;
+      since_reset_obd_inj_dur += cycle_obd_inj_dur;
+
+      total_time += diff_t;
+      current_time += diff_t;
+      since_reset_time += diff_t;
+
+      if (total_time > 0) {
+        total_avg_speed = total_run / (float)total_time * 3600000.0;
+      }
+      if (since_reset_time > 0) {
+        since_reset_avg_speed = since_reset_run / (float)since_reset_time * 3600000.0;
+      }
+      if (current_time > 0) {
+        avg_speed = current_run / (float)current_time * 3600000.0;
+      }
+
+      trip_obd_fuel_consumption = trip_obd_inj_dur * Ls / 1000.0;
+      total_obd_fuel_consumption = total_obd_inj_dur * Ls / 1000.0;
+      since_reset_fuel_consumption = since_reset_obd_inj_dur * Ls / 1000.0;
+
+      if (current_run > 0.01) {
+        trip_obd_avg_fuel_consumption = 100.0 * trip_obd_fuel_consumption / current_run;
+      }
+      if (total_run > 0.01) {
+        total_obd_avg_fuel_consumption = 100.0 * total_obd_fuel_consumption / total_run;
+      }
+      if (since_reset_run > 0.01) {
+        since_reset_avg_fuel_consumption = 100.0 * since_reset_fuel_consumption / since_reset_run;
+      }
+
+      float speed = getOBDdata(OBD_SPD);
+      float rpm = getOBDdata(OBD_RPM);
+      float inj = getOBDdata(OBD_INJ);
+      
+      if (speed > 1) {
+        LPK = 100.0 / speed * (inj * rpm * Ls * 0.18);
+      }
+      LPH = inj * rpm * Ls * 0.18;
+
+      t = new_t;
+    }
+
+    drawScreenSelector();
+    ToyotaNumBytes = 0;
+  }
+
+  // Обновляем экран по таймеру, даже если пакет OBD ещё не пришёл.
+  static unsigned long lastScreenUpdate = 0;
+  if (millis() - lastScreenUpdate > 500) {  // Обновление каждые 500мс
+    drawScreenSelector();
+    lastScreenUpdate = millis();
+  }
+
+#if !defined(DEMO_MODE)
+  if (getOBDdata(OBD_SPD) == 0 && !flagNulSpeed) {
+    SavePreferences();
+    flagNulSpeed = true;
+  }
+  if (getOBDdata(OBD_SPD) != 0) {
+    flagNulSpeed = false;
+  }
+
+#if defined(SDCARD_ENABLED) && !defined(DEMO_MODE)
+  static unsigned long lastLogTime = 0;
+  if (LoggingOn && sdReady && lastObdUpdateMs > 0 &&
+      millis() - lastObdUpdateMs < 3000 && millis() - lastLogTime >= 1000) {
+    logData();
+    lastLogTime = millis();
+  }
+  static unsigned long lastLogFlush = 0;
+  if (sdReady && millis() - lastLogFlush >= 3000) {
+    flushLogFiles();
+    lastLogFlush = millis();
+  }
+#endif
+
+  static unsigned long lastPreferencesSave = 0;
+  if (lastObdUpdateMs > 0 && millis() - lastObdUpdateMs < 3000 &&
+      millis() - lastPreferencesSave >= 60000) {
+    SavePreferences();
+    lastPreferencesSave = millis();
+  }
+#endif
+
+  delay(10);
+}
+
+#if defined(DEMO_MODE)
+// Формируем тестовый пакет в том же сыром формате, который ожидает декодер OBD.
+void updateDemoData() {
+  static uint16_t phase = 0;
+  phase = (phase + 7) % 360;
+
+  const float wave = (sinf(phase * 0.0174533f) + 1.0f) * 0.5f;
+  const uint8_t speed = (uint8_t)(wave * 110.0f);
+  const uint8_t rpm = (uint8_t)(35.0f + wave * 105.0f); // 875–3500 об/мин
+
+  ToyotaData[OBD_INJ] = (uint8_t)(16.0f + wave * 24.0f); // 2–5 мс
+  ToyotaData[OBD_IGN] = (uint8_t)(95.0f + wave * 25.0f);
+  ToyotaData[OBD_IAC] = (uint8_t)(60.0f + wave * 100.0f);
+  ToyotaData[OBD_RPM] = rpm;
+  ToyotaData[OBD_MAP] = (uint8_t)(15.0f + wave * 35.0f);
+  ToyotaData[OBD_ECT] = 160;
+  ToyotaData[OBD_TPS] = (uint8_t)(10.0f + wave * 150.0f);
+  ToyotaData[OBD_SPD] = speed;
+  ToyotaData[OBD_OXSENS] = (uint8_t)(30.0f + wave * 20.0f);
+
+  ToyotaData[11] = (1U << 5) | ((phase % 120 < 60) ? (1U << 1) : 0);
+  ToyotaData[12] = (rpm < 45 ? (1U << 1) : 0) | ((phase % 180 < 90) ? (1U << 2) : 0);
+  ToyotaData[13] = (phase % 240 < 120) ? (1U << 3) : 0;
+  ToyotaData[14] = ((phase % 90 < 45) ? (1U << 4) : 0) |
+                    ((phase % 90 >= 45) ? (1U << 5) : 0);
+
+  ToyotaNumBytes = 15;
+}
+#endif
+
+// Прерывание OBD линии
+void IRAM_ATTR obdChangeState() {
+  static uint8_t ID, EData[TOYOTA_MAX_BYTES];
+  static boolean InPacket = false;
+  static unsigned long StartMS;
+  static uint16_t BitCount;
+  
+  int state = digitalRead(ENGINE_DATA_PIN);
+  digitalWrite(LED_PIN, state);
+  
+  if (!InPacket) {
+    if (state == MY_HIGH) {
+      StartMS = millis();
+    } else {
+      if ((millis() - StartMS) > (15 * 8)) {
+        StartMS = millis();
+        InPacket = true;
+        BitCount = 0;
+      }
+    }
+  } else {
+    uint16_t bits = ((millis() - StartMS) + 1) / 8;
+    StartMS = millis();
+    
+    while (bits > 0) {
+      if (BitCount < 4) {
+        if (BitCount == 0) ID = 0;
+        ID >>= 1;
+        if (state == MY_LOW) ID |= 0x08;
+      } else {
+        uint16_t bitpos = (BitCount - 4) % 11;
+        uint16_t bytepos = (BitCount - 4) / 11;
+        
+        if (bitpos == 0) {
+          if ((BitCount > 4) && (state != MY_HIGH)) {
+            ToyotaFailBit = BitCount;
+            InPacket = false;
+            break;
+          }
+        } else if (bitpos < 9) {
+          EData[bytepos] >>= 1;
+          if (state == MY_LOW) EData[bytepos] |= 0x80;
+        } else {
+          if (state != MY_LOW) {
+            ToyotaFailBit = BitCount;
+            InPacket = false;
+            break;
+          }
+          if ((bitpos == 10) && ((bits > 1) || (bytepos == (TOYOTA_MAX_BYTES - 1)))) {
+            ToyotaNumBytes = 0;
+            ToyotaID = ID;
+            for (uint16_t i = 0; i <= bytepos; i++) {
+              ToyotaData[i] = EData[i];
+            }
+            ToyotaNumBytes = bytepos + 1;
+            if (bits >= 16) {
+              BitCount = 0;
+            } else {
+              ToyotaFailBit = BitCount;
+              InPacket = false;
+            }
+            break;
+          }
+        }
+      }
+      ++BitCount;
+      --bits;
+    }
+  }
+}
+
+// Прерывание кнопки
+void IRAM_ATTR buttonISR() {
+  unsigned long currentTime = millis();
+  if (currentTime - lastButtonTime > 50) {
+    buttonPressed = true;
+    if (currentTime - lastButtonTime < 300) {
+      buttonPressCount++;
+    } else {
+      buttonPressCount = 1;
+    }
+    lastButtonTime = currentTime;
+  }
+}
+
+#if defined(INJECTOR_ENABLED)
+void IRAM_ATTR injectorISR() {
+  if (digitalRead(INJECTOR_PIN) == LOW) {
+    InjectorTime1 = micros();
+  } else {
+    InjectorTime2 = micros();
+    if (InjectorTime2 > InjectorTime1) {
+      unsigned long duration = InjectorTime2 - InjectorTime1;
+      if (duration > 500 && duration < 15000) {
+        Injector_Open_Duration += duration * Ncyl;
+        INJ_TIME = duration;
+        num_injection++;
+      }
+    }
+  }
+}
+
+void IRAM_ATTR injectorTimerISR() {
+  total_duration_inj += (float)Injector_Open_Duration / 1000.0;
+  current_duration_inj += (float)Injector_Open_Duration / 1000.0;
+  total_consumption_inj = total_duration_inj / 1000.0 * Ls * Ncyl;
+  current_consumption_inj = current_duration_inj / 1000.0 * Ls * Ncyl;
+  
+  if (Injector_Open_Duration > 0) {
+    LPH_INJ = (float)Injector_Open_Duration / 1000.0 * Ls * Ncyl / 2.0 * 1.2;
+  }
+  
+  Injector_Open_Duration = 0;
+}
+#endif
+
+#if defined(SDCARD_ENABLED) && !defined(DEMO_MODE)
+bool initSDCard() {
+  if (!SD.begin(SD_CS)) {
+    return false;
+  }
+  
+  uint8_t cardType = SD.cardType();
+  if (cardType == CARD_NONE) {
+    return false;
+  }
+  
+  Serial.print("SD карта тип: ");
+  if (cardType == CARD_MMC) {
+    Serial.println("MMC");
+  } else if (cardType == CARD_SD) {
+    Serial.println("SDSC");
+  } else if (cardType == CARD_SDHC) {
+    Serial.println("SDHC");
+  }
+  
+  uint64_t cardSize = SD.cardSize() / (1024 * 1024);
+  Serial.printf("Размер SD: %lluMB\n", cardSize);
+  
+  return true;
+}
+
+void writeLogHeader(File &file) {
+  if (!file) return;
+  file.println("UPTIME_MS;INJ_MS;IGN_DEG;IAC_PCT;RPM;AIR_GS;ECT_C;TPS_PCT;SPEED_KMH;O2;LPH;LP100;TRIP_KM;TRIP_TIME_MS;SESSION_KM;SESSION_TIME_MS;SESSION_FUEL_L;ALLTIME_KM;ALLTIME_TIME_MS;ALLTIME_FUEL_L");
+  file.flush();
+}
+
+bool openAppendLog(File &file, const char *path) {
+  file = SD.open(path, FILE_APPEND);
+  if (!file) return false;
+  if (file.size() == 0) writeLogHeader(file);
+  return true;
+}
+
+bool initLogFiles() {
+  const char *tripPath = "/CURRENT_TRIP.CSV";
+  if (!archivePreviousTripFile()) return false;
+
+  const bool allTimeOk = openAppendLog(allTimeFile, "/ALLTIME.CSV");
+  const bool sinceResetOk = openAppendLog(sinceResetFile, "/SINCE_RESET.CSV");
+  const bool currentTripOk = openAppendLog(currentTripFile, tripPath);
+  if (!allTimeOk || !sinceResetOk || !currentTripOk) {
+    if (allTimeFile) allTimeFile.close();
+    if (sinceResetFile) sinceResetFile.close();
+    if (currentTripFile) currentTripFile.close();
+    return false;
+  }
+
+  sdReady = true;
+  Serial.println("Логи: ALLTIME.CSV, SINCE_RESET.CSV, CURRENT_TRIP.CSV");
+  return true;
+}
+
+bool archivePreviousTripFile() {
+  const char *currentPath = "/CURRENT_TRIP.CSV";
+  if (!SD.exists(currentPath)) return true;
+
+  char archivePath[24];
+  for (uint16_t index = 1; index <= 9999; ++index) {
+    snprintf(archivePath, sizeof(archivePath), "/TRIP_%04u.CSV", index);
+    if (!SD.exists(archivePath)) {
+      if (SD.rename(currentPath, archivePath)) {
+        Serial.printf("Предыдущая поездка сохранена: %s\n", archivePath);
+        return true;
+      }
+      return false;
+    }
+  }
+  return false;
+}
+
+bool archiveCurrentTripFile() {
+  const char *currentPath = "/CURRENT_TRIP.CSV";
+  if (!sdReady || !currentTripFile) return false;
+  flushLogFiles();
+  currentTripFile.close();
+
+  char archivePath[24];
+  bool archiveNameAvailable = false;
+  for (uint16_t index = 1; index <= 9999; ++index) {
+    snprintf(archivePath, sizeof(archivePath), "/TRIP_%04u.CSV", index);
+    if (!SD.exists(archivePath)) {
+      archiveNameAvailable = true;
+      break;
+    }
+  }
+  if (!archiveNameAvailable || !SD.rename(currentPath, archivePath)) {
+    currentTripFile = SD.open(currentPath, FILE_APPEND);
+    return false;
+  }
+
+  if (!openAppendLog(currentTripFile, currentPath)) return false;
+  Serial.printf("Текущая поездка сохранена: %s\n", archivePath);
+  return true;
+}
+
+void writeLogRow(File &file) {
+  if (!file) return;
+
+  file.print(millis()); file.print(';');
+  file.print(getOBDdata(OBD_INJ), 2); file.print(';');
+  file.print(getOBDdata(OBD_IGN), 1); file.print(';');
+  file.print(getOBDdata(OBD_IAC), 1); file.print(';');
+  file.print(getOBDdata(OBD_RPM), 0); file.print(';');
+  file.print(getOBDdata(OBD_MAP), 1); file.print(';');
+  file.print(getOBDdata(OBD_ECT), 1); file.print(';');
+  file.print(getOBDdata(OBD_TPS), 1); file.print(';');
+  file.print(getOBDdata(OBD_SPD), 0); file.print(';');
+  file.print(getOBDdata(OBD_OXSENS), 2); file.print(';');
+  file.print(LPH, 2); file.print(';');
+  file.print(LPK, 2); file.print(';');
+  file.print(current_run, 3); file.print(';');
+  file.print(current_time); file.print(';');
+  file.print(since_reset_run, 3); file.print(';');
+  file.print(since_reset_time); file.print(';');
+  file.print(since_reset_fuel_consumption, 3); file.print(';');
+  file.print(total_run, 3); file.print(';');
+  file.print(total_time); file.print(';');
+  file.print(total_obd_fuel_consumption, 3);
+  file.println();
+}
+
+void logData() {
+  if (!sdReady) return;
+  writeLogRow(allTimeFile);
+  writeLogRow(sinceResetFile);
+  writeLogRow(currentTripFile);
+}
+
+void flushLogFiles() {
+  if (allTimeFile) allTimeFile.flush();
+  if (sinceResetFile) sinceResetFile.flush();
+  if (currentTripFile) currentTripFile.flush();
+}
+
+bool archiveSinceResetFile() {
+  if (!sdReady || !sinceResetFile) return false;
+  flushLogFiles();
+  sinceResetFile.close();
+
+  char archivePath[24];
+  bool archiveNameAvailable = false;
+  for (uint16_t index = 1; index <= 9999; ++index) {
+    snprintf(archivePath, sizeof(archivePath), "/RESET_%04u.CSV", index);
+    if (!SD.exists(archivePath)) {
+      archiveNameAvailable = true;
+      break;
+    }
+  }
+  if (!archiveNameAvailable || !SD.rename("/SINCE_RESET.CSV", archivePath)) {
+    sinceResetFile = SD.open("/SINCE_RESET.CSV", FILE_APPEND);
+    return false;
+  }
+
+  if (!openAppendLog(sinceResetFile, "/SINCE_RESET.CSV")) return false;
+  Serial.printf("Предыдущий период сохранён: %s\n", archivePath);
+  return true;
+}
+#endif
+
+void clearData() {
+#if defined(SDCARD_ENABLED) && !defined(DEMO_MODE)
+  if (!sdReady || !archiveSinceResetFile() || !archiveCurrentTripFile()) {
+    tft.fillScreen(COLOR_BG);
+    tft.setTextColor(COLOR_ERROR, COLOR_BG);
+    tft.setTextSize(1);
+    tft.setCursor(12, 64);
+    tft.print("SD ERROR - RESET ABORTED");
+    Serial.println("Сброс отменён: не удалось заархивировать SINCE_RESET.CSV");
+    delay(1500);
+    return;
+  }
+#endif
+
+#if !defined(DEMO_MODE)
+  if (!preferences.clear()) {
+    tft.fillScreen(COLOR_BG);
+    tft.setTextColor(COLOR_ERROR, COLOR_BG);
+    tft.setTextSize(1);
+    tft.setCursor(12, 64);
+    tft.print("NVS RESET FAILED");
+    Serial.println("Сброс отменён: Preferences.clear() завершился ошибкой");
+    delay(1500);
+    return;
+  }
+#endif
+
+  tft.fillScreen(COLOR_BG);
+  tft.setTextColor(COLOR_ERROR, COLOR_BG);
+  tft.setTextSize(2);
+  tft.setCursor(20, 54);
+  tft.print("ALL DATA");
+  tft.setCursor(30, 78);
+  tft.print("RESET");
+
+  current_run = 0;
+  current_time = 0;
+  avg_speed = 0;
+  trip_obd_inj_dur = 0;
+  trip_obd_fuel_consumption = 0;
+  trip_obd_avg_fuel_consumption = 0;
+  total_run = 0;
+  total_time = 0;
+  total_avg_speed = 0;
+  total_obd_inj_dur = 0;
+  total_obd_fuel_consumption = 0;
+  total_obd_avg_fuel_consumption = 0;
+  since_reset_run = 0;
+  since_reset_time = 0;
+  since_reset_obd_inj_dur = 0;
+  since_reset_fuel_consumption = 0;
+  since_reset_avg_fuel_consumption = 0;
+  since_reset_avg_speed = 0;
+#if defined(INJECTOR_ENABLED)
+  Injector_Open_Duration = 0;
+  INJ_TIME = 0;
+  num_injection = 0;
+  total_duration_inj = 0;
+  current_duration_inj = 0;
+  total_consumption_inj = 0;
+  current_consumption_inj = 0;
+  LPH_INJ = 0;
+#endif
+  t = millis();
+  flagNulSpeed = (getOBDdata(OBD_SPD) == 0);
+  Serial.println("Сброшены накопления поездки, периода и общего итога; NVS очищена");
+  delay(2000);
+}
