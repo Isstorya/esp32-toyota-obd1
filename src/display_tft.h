@@ -16,6 +16,13 @@ extern float trip_obd_avg_fuel_consumption, total_obd_avg_fuel_consumption;
 extern float current_run, total_run;
 extern float avg_speed, total_avg_speed;
 extern unsigned long current_time, total_time;
+extern float since_reset_run, since_reset_avg_speed;
+extern float since_reset_fuel_consumption, since_reset_avg_fuel_consumption;
+extern unsigned long since_reset_time;
+extern volatile uint32_t ToyotaPacketCount, ToyotaErrorCount;
+extern volatile uint8_t ToyotaID;
+extern volatile uint16_t ToyotaFailBit;
+extern unsigned long lastObdUpdateMs;
 extern float current_consumption_inj;
 extern bool LoggingOn;
 extern bool sdFault;
@@ -106,6 +113,8 @@ void drawTimeDistance();
 void drawAllData();
 void drawExtraData();
 void drawGraphScreen();
+void drawPeriod();
+void drawDiagnostics();
 
 // Выбор экрана для отображения
 void drawScreenSelector() {
@@ -116,6 +125,8 @@ void drawScreenSelector() {
     case 4: drawAllData(); break;
     case 5: drawExtraData(); break;
     case 6: drawGraphScreen(); break;
+    case 7: drawPeriod(); break;
+    case 8: drawDiagnostics(); break;
     default: CurrentDisplayIDX = 1;
   }
 }
@@ -434,6 +445,105 @@ void drawGraphScreen() {
     y2 = constrain(y2, graphY, graphY + graphH);
     
     tft.drawLine(x1, y1, x2, y2, COLOR_VALUE);
+  }
+}
+
+// Компактная строка для экрана периода.
+void drawPeriodRow(int y, const char *label, float value, uint8_t digits,
+                   const char *unit) {
+  tft.setTextColor(COLOR_TEXT, COLOR_BG);
+  tft.setTextSize(1);
+  tft.setCursor(5, y);
+  tft.print(label);
+
+  tft.setTextColor(COLOR_VALUE, COLOR_BG);
+  tft.setCursor(68, y);
+  tft.print(value, digits);
+  tft.print(" ");
+  tft.print(unit);
+}
+
+// ЭКРАН 7: статистика с последнего сброса
+void drawPeriod() {
+  tft.fillScreen(COLOR_BG);
+
+  tft.setTextColor(COLOR_TITLE, COLOR_BG);
+  tft.setTextSize(1);
+  tft.setCursor(5, 5);
+  tft.print("SINCE RESET");
+
+  drawStorageStatus();
+  tft.drawLine(0, 18, 128, 18, COLOR_GRAY);
+
+  drawPeriodRow(24, "Distance", since_reset_run, 1, "km");
+  drawPeriodRow(44, "Time", since_reset_time / 3600000.0, 1, "h");
+  drawPeriodRow(64, "Avg speed", since_reset_avg_speed, 1, "km/h");
+  drawPeriodRow(84, "Fuel", since_reset_fuel_consumption, 2, "L");
+  drawPeriodRow(104, "Avg cons", since_reset_avg_fuel_consumption, 0, "L/100");
+}
+
+// ЭКРАН 8: диагностика OBD
+void drawDiagRow(int y, const char *label, unsigned long value) {
+  tft.setTextColor(COLOR_TEXT, COLOR_BG);
+  tft.setTextSize(1);
+  tft.setCursor(5, y);
+  tft.print(label);
+
+  tft.setTextColor(COLOR_VALUE, COLOR_BG);
+  tft.setCursor(68, y);
+  tft.print(value);
+}
+
+void drawDiagnostics() {
+  tft.fillScreen(COLOR_BG);
+
+  tft.setTextColor(COLOR_TITLE, COLOR_BG);
+  tft.setTextSize(1);
+  tft.setCursor(5, 5);
+  tft.print("OBD STATUS");
+
+  drawStorageStatus();
+  tft.drawLine(0, 18, 128, 18, COLOR_GRAY);
+
+  drawDiagRow(24, "Packets:", (unsigned long)ToyotaPacketCount);
+  drawDiagRow(42, "Errors:", (unsigned long)ToyotaErrorCount);
+
+  tft.setTextColor(COLOR_TEXT, COLOR_BG);
+  tft.setTextSize(1);
+  tft.setCursor(5, 60);
+  tft.print("Last ID:");
+  tft.setTextColor(COLOR_VALUE, COLOR_BG);
+  tft.setCursor(68, 60);
+  if (ToyotaPacketCount == 0) {
+    tft.print("n/a");
+  } else {
+    tft.print("0x");
+    tft.print((unsigned int)ToyotaID, HEX);
+  }
+
+  tft.setTextColor(COLOR_TEXT, COLOR_BG);
+  tft.setTextSize(1);
+  tft.setCursor(5, 78);
+  tft.print("Age, ms:");
+  tft.setTextColor(COLOR_VALUE, COLOR_BG);
+  tft.setCursor(68, 78);
+  if (lastObdUpdateMs == 0) {
+    tft.print("n/a");
+  } else {
+    tft.print((unsigned long)(millis() - lastObdUpdateMs));
+  }
+
+  tft.setTextColor(COLOR_TEXT, COLOR_BG);
+  tft.setCursor(5, 96);
+  tft.print("Fail bit:");
+  tft.setTextColor(COLOR_VALUE, COLOR_BG);
+  tft.setCursor(68, 96);
+  if (ToyotaPacketCount == 0 && ToyotaErrorCount == 0) {
+    tft.print("n/a");
+  } else if (ToyotaFailBit == 0) {
+    tft.print("OK");
+  } else {
+    tft.print((unsigned int)ToyotaFailBit);
   }
 }
 

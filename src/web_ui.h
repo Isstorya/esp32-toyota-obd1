@@ -12,6 +12,12 @@ extern unsigned long lastObdUpdateMs;
 extern float LPK, LPH;
 extern float trip_obd_avg_fuel_consumption;
 extern float current_run;
+extern float since_reset_run, since_reset_avg_speed;
+extern float since_reset_fuel_consumption, since_reset_avg_fuel_consumption;
+extern unsigned long since_reset_time;
+extern volatile uint32_t ToyotaPacketCount, ToyotaErrorCount;
+extern volatile uint8_t ToyotaID;
+extern volatile uint16_t ToyotaFailBit;
 
 WebServer webServer(80);
 
@@ -50,11 +56,27 @@ static const char WEB_UI_HTML[] PROGMEM = R"WEBUI(
     <article class="card"><div class="label">Мгновенный расход</div><div class="value"><b id="fuel">—</b><span id="fuelUnit">л/ч</span></div></article>
     <article class="card"><div class="label">Средний за поездку</div><div class="value"><b id="avg">—</b><span>л/100 км</span></div></article>
   </section>
+  <div class="section">С последнего сброса</div>
+  <section class="grid compact">
+    <article class="card"><div class="label">Пробег</div><div class="value"><b id="sessionKm">—</b><span>км</span></div></article>
+    <article class="card"><div class="label">Время</div><div class="value"><b id="sessionTime">—</b><span>ч</span></div></article>
+    <article class="card"><div class="label">Средняя скорость</div><div class="value"><b id="sessionSpeed">—</b><span>км/ч</span></div></article>
+    <article class="card"><div class="label">Топливо</div><div class="value"><b id="sessionFuel">—</b><span>л</span></div></article>
+    <article class="card"><div class="label">Средний расход</div><div class="value"><b id="sessionAvg">—</b><span>л/100</span></div></article>
+  </section>
+  <div class="section">Диагностика OBD</div>
+  <section class="grid compact">
+    <article class="card"><div class="label">Пакеты</div><div class="value"><b id="packets">—</b></div></article>
+    <article class="card"><div class="label">Ошибки</div><div class="value"><b id="errors">—</b></div></article>
+    <article class="card"><div class="label">Последний ID</div><div class="value"><b id="lastId">—</b></div></article>
+    <article class="card"><div class="label">Возраст</div><div class="value"><b id="age">—</b><span>мс</span></div></article>
+    <article class="card"><div class="label">Fail bit</div><div class="value"><b id="failBit">—</b></div></article>
+  </section>
   <footer class="footer"><span id="trip">Поездка: — км</span><span class="updated" id="updated">Ожидание данных ECU</span></footer>
 </main>
 <script>
 function put(id,v,d=0){document.getElementById(id).textContent=Number.isFinite(Number(v))?Number(v).toFixed(d):'—'}
-async function refresh(){try{const r=await fetch('/api/live',{cache:'no-store'});if(!r.ok)throw Error();const d=await r.json();const s=document.getElementById('status');s.className='status '+(d.connected?'online':'offline');document.getElementById('statusText').textContent=d.connected?'Данные ECU':'Нет связи с ECU';put('rpm',d.rpm);put('speed',d.speed);put('ect',d.ect);put('tps',d.tps,1);put('inj',d.inj,1);put('ign',d.ign,1);put('iac',d.iac,0);put('map',d.map,0);put('o2',d.o2,2);put('fuel',d.speed>1?d.lpk:d.lph,1);document.getElementById('fuelUnit').textContent=d.speed>1?'л/100 км':'л/ч';put('avg',d.avg,1);document.getElementById('trip').textContent='Поездка: '+Number(d.trip).toFixed(2)+' км';document.getElementById('rpmBar').style.width=Math.max(0,Math.min(100,d.rpm/60))+'%';document.getElementById('updated').textContent=d.connected?'Обновлено сейчас':'Последний пакет: '+(d.age<0?'нет':(d.age/1000).toFixed(1)+' с назад')}catch(e){document.getElementById('status').className='status offline';document.getElementById('statusText').textContent='Нет Wi‑Fi-связи';document.getElementById('updated').textContent='Повтор подключения…'}}
+async function refresh(){try{const r=await fetch('/api/live',{cache:'no-store'});if(!r.ok)throw Error();const d=await r.json();const s=document.getElementById('status');s.className='status '+(d.connected?'online':'offline');document.getElementById('statusText').textContent=d.connected?'Данные ECU':'Нет связи с ECU';put('rpm',d.rpm);put('speed',d.speed);put('ect',d.ect);put('tps',d.tps,1);put('inj',d.inj,1);put('ign',d.ign,1);put('iac',d.iac,0);put('map',d.map,0);put('o2',d.o2,2);put('fuel',d.speed>1?d.lpk:d.lph,1);document.getElementById('fuelUnit').textContent=d.speed>1?'л/100 км':'л/ч';put('avg',d.avg,1);put('sessionKm',d.session_km,2);put('sessionTime',d.session_time_ms/3600000,1);put('sessionSpeed',d.session_speed,1);put('sessionFuel',d.session_fuel,2);put('sessionAvg',d.session_avg,1);put('packets',d.packets,0);put('errors',d.errors,0);document.getElementById('lastId').textContent=d.packets>0?'0x'+Number(d.last_id).toString(16).toUpperCase():'—';document.getElementById('age').textContent=d.age>=0?String(d.age):'—';document.getElementById('failBit').textContent=(d.packets>0||d.errors>0)?(d.fail_bit>0?String(d.fail_bit):'OK'):'—';document.getElementById('trip').textContent='Поездка: '+Number(d.trip).toFixed(2)+' км';document.getElementById('rpmBar').style.width=Math.max(0,Math.min(100,d.rpm/60))+'%';document.getElementById('updated').textContent=d.connected?'Обновлено сейчас':'Последний пакет: '+(d.age<0?'нет':(d.age/1000).toFixed(1)+' с назад')}catch(e){document.getElementById('status').className='status offline';document.getElementById('statusText').textContent='Нет Wi‑Fi-связи';document.getElementById('updated').textContent='Повтор подключения…'}}
 refresh();setInterval(refresh,800);
 </script></body></html>
 )WEBUI";
@@ -64,14 +86,28 @@ void handleLiveApi() {
   const long age = lastObdUpdateMs == 0 ? -1 : (long)(now - lastObdUpdateMs);
   const bool connected = age >= 0 && age < 3000;
 
-  char payload[480];
-  snprintf(payload, sizeof(payload),
-           "{\"connected\":%s,\"age\":%ld,\"rpm\":%.0f,\"speed\":%.0f,\"ect\":%.1f,\"tps\":%.1f,\"inj\":%.2f,\"ign\":%.1f,\"iac\":%.1f,\"map\":%.1f,\"o2\":%.2f,\"lph\":%.2f,\"lpk\":%.2f,\"avg\":%.2f,\"trip\":%.3f}",
-           connected ? "true" : "false", age,
-           getOBDdata(OBD_RPM), getOBDdata(OBD_SPD), getOBDdata(OBD_ECT),
-           getOBDdata(OBD_TPS), getOBDdata(OBD_INJ), getOBDdata(OBD_IGN),
-           getOBDdata(OBD_IAC), getOBDdata(OBD_MAP), getOBDdata(OBD_OXSENS),
-           LPH, LPK, trip_obd_avg_fuel_consumption, current_run);
+  char payload[640];
+  const int payloadLen = snprintf(
+      payload, sizeof(payload),
+      "{\"connected\":%s,\"age\":%ld,\"rpm\":%.0f,\"speed\":%.0f,\"ect\":%.1f,\"tps\":%.1f,\"inj\":%.2f,\"ign\":%.1f,\"iac\":%.1f,\"map\":%.1f,\"o2\":%.2f,\"lph\":%.2f,\"lpk\":%.2f,\"avg\":%.2f,\"trip\":%.3f,"
+      "\"session_km\":%.3f,\"session_time_ms\":%lu,\"session_speed\":%.1f,\"session_fuel\":%.3f,\"session_avg\":%.2f,"
+      "\"packets\":%lu,\"errors\":%lu,\"last_id\":%u,\"fail_bit\":%u}",
+      connected ? "true" : "false", age,
+      getOBDdata(OBD_RPM), getOBDdata(OBD_SPD), getOBDdata(OBD_ECT),
+      getOBDdata(OBD_TPS), getOBDdata(OBD_INJ), getOBDdata(OBD_IGN),
+      getOBDdata(OBD_IAC), getOBDdata(OBD_MAP), getOBDdata(OBD_OXSENS),
+      LPH, LPK, trip_obd_avg_fuel_consumption, current_run,
+      since_reset_run, since_reset_time, since_reset_avg_speed,
+      since_reset_fuel_consumption, since_reset_avg_fuel_consumption,
+      (unsigned long)ToyotaPacketCount, (unsigned long)ToyotaErrorCount,
+      (unsigned int)ToyotaID, (unsigned int)ToyotaFailBit);
+
+  if (payloadLen < 0 || payloadLen >= (int)sizeof(payload)) {
+    Serial.println("JSON payload truncated");
+    webServer.send(500, "application/json; charset=utf-8",
+                   "{\"error\":\"payload too large\"}");
+    return;
+  }
 
   webServer.sendHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   webServer.send(200, "application/json; charset=utf-8", payload);

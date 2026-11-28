@@ -43,6 +43,8 @@ volatile uint8_t ToyotaNumBytes = 0;
 volatile uint8_t ToyotaID = 0;
 volatile uint8_t ToyotaData[TOYOTA_MAX_BYTES] = {0};
 volatile uint16_t ToyotaFailBit = 0;
+volatile uint32_t ToyotaPacketCount = 0;
+volatile uint32_t ToyotaErrorCount = 0;
 
 // Снимок последнего пакета. Пишется только из loop() под критической секцией,
 // чтобы ISR не мог обновить массив посреди расчётов и отрисовки.
@@ -286,7 +288,7 @@ void loop() {
   if (buttonPressCount > 0 && now - lastButtonTime > 350) {
     if (buttonPressCount == 1) {
       CurrentDisplayIDX++;
-      if (CurrentDisplayIDX > 6) CurrentDisplayIDX = 1;
+      if (CurrentDisplayIDX > 8) CurrentDisplayIDX = 1;
       drawScreenSelector();
     } else if (buttonPressCount >= 2) {
 #if defined(SDCARD_ENABLED) && !defined(DEMO_MODE)
@@ -422,6 +424,16 @@ void loop() {
   }
 #endif
 
+  static unsigned long lastDiagPrint = 0;
+  if (millis() - lastDiagPrint >= 5000) {
+    const long age = lastObdUpdateMs == 0 ? -1 : (long)(millis() - lastObdUpdateMs);
+    Serial.printf("OBD: packets=%lu errors=%lu id=%u fail=%u age=%ld ms\n",
+                  (unsigned long)ToyotaPacketCount,
+                  (unsigned long)ToyotaErrorCount,
+                  (unsigned int)ToyotaID, (unsigned int)ToyotaFailBit, age);
+    lastDiagPrint = millis();
+  }
+
   delay(10);
 }
 
@@ -453,6 +465,7 @@ void updateDemoData() {
                     ((phase % 90 >= 45) ? (1U << 5) : 0);
 
   ToyotaNumBytes = 15;
+  ToyotaPacketCount++;
   portEXIT_CRITICAL(&obdMux);
 }
 #endif
@@ -478,9 +491,21 @@ void IRAM_ATTR obdChangeState() {
       }
     }
   } else {
-    uint16_t bits = ((millis() - StartMS) + 1) / 8;
+    const unsigned long gap = millis() - StartMS;
     StartMS = millis();
-    
+
+    // Защита от зависания: один фронт не должен тянуть сотни бит.
+    // 4096 мс при 8 мс/бит — это 512 бит; проверяем gap до сужения типа.
+    if (gap > 4096) {
+      portENTER_CRITICAL_ISR(&obdMux);
+      ToyotaFailBit = BitCount;
+      ToyotaErrorCount++;
+      portEXIT_CRITICAL_ISR(&obdMux);
+      InPacket = false;
+      return;
+    }
+
+    uint16_t bits = (gap + 1) / 8;
     while (bits > 0) {
       if (BitCount < 4) {
         if (BitCount == 0) ID = 0;
@@ -494,6 +519,7 @@ void IRAM_ATTR obdChangeState() {
           if ((BitCount > 4) && (state != MY_HIGH)) {
             portENTER_CRITICAL_ISR(&obdMux);
             ToyotaFailBit = BitCount;
+            ToyotaErrorCount++;
             portEXIT_CRITICAL_ISR(&obdMux);
             InPacket = false;
             break;
@@ -505,6 +531,7 @@ void IRAM_ATTR obdChangeState() {
           if (state != MY_LOW) {
             portENTER_CRITICAL_ISR(&obdMux);
             ToyotaFailBit = BitCount;
+            ToyotaErrorCount++;
             portEXIT_CRITICAL_ISR(&obdMux);
             InPacket = false;
             break;
@@ -517,6 +544,7 @@ void IRAM_ATTR obdChangeState() {
               ToyotaData[i] = EData[i];
             }
             ToyotaNumBytes = bytepos + 1;
+            ToyotaPacketCount++;
             portEXIT_CRITICAL_ISR(&obdMux);
             if (bits >= 16) {
               BitCount = 0;

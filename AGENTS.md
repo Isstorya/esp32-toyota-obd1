@@ -50,7 +50,7 @@
 |---|---|
 | `src/main.cpp` | `setup()`/`loop()`, OBD-ISR, кнопка, расчёты, SD-логирование, NVS |
 | `src/config_tft.h` | пины, `Ncyl`, `Ls`, Wi-Fi, `DEMO_MODE`, `INJECTOR_ENABLED` |
-| `src/display_tft.h` | 6 экранов TFT, график RPM, индикация `REC` |
+| `src/display_tft.h` | 8 экранов TFT, график RPM, период и диагностика, индикация `REC` |
 | `src/obd_decoder.h` | `getOBDdata()` и формулы протокола |
 | `src/storage.h` | чтение/сохранение накоплений в NVS |
 | `src/web_ui.h` | HTML-панель и `GET /api/live` |
