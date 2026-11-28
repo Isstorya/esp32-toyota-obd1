@@ -137,6 +137,7 @@ python tools/check-links.py              # проверка относитель
 
 - `README.md` — входная точка.
 - `docs/` — актуальные руководства.
+- `docs/roadmap.md` — приоритеты, вехи и backlog проекта.
 - `docs/archive/` — старые OLED/Arduino-руководства.
 - `legacy/` — оригинальный Arduino-проект и старый OLED-порт.
 - `CHANGELOG.md` — значимые изменения.

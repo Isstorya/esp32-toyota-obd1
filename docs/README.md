@@ -13,6 +13,7 @@
 | [calibration.md](calibration.md) | Калибровка `Ls` по реальному расходу |
 | [troubleshooting.md](troubleshooting.md) | Белый экран, нет OBD, SD, Wi-Fi, перезагрузки |
 | [optocoupler.md](optocoupler.md) | P627/TLP627, альтернативы и монтаж |
+| [roadmap.md](roadmap.md) | План развития, приоритеты и критерии приёмки |
 
 ## Архив
 

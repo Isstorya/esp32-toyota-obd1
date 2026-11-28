@@ -161,6 +161,7 @@ esp32-toyota-obd/
 - [docs/calibration.md](docs/calibration.md) — калибровка расхода топлива.
 - [docs/troubleshooting.md](docs/troubleshooting.md) — типовые проблемы.
 - [docs/optocoupler.md](docs/optocoupler.md) — выбор и монтаж оптопары.
+- [docs/roadmap.md](docs/roadmap.md) — план развития и приоритеты.
 - [docs/archive/](docs/archive/) — исторические руководства.
 
 ## Разработка с агентами OpenCode
