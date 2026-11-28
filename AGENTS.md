@@ -59,8 +59,8 @@
 Поток данных:
 
 ```
-VF1 → ISR obdChangeState() → ToyotaData[] → getOBDdata()
-   → loop(): расчёты → display_tft.h / web_ui.h / SD CSV
+VF1 → ISR obdChangeState() → ToyotaData[] → obdSnapshot[]
+   → getOBDdata() → loop(): расчёты → display_tft.h / web_ui.h / SD CSV
 ```
 
 Кнопка: одно нажатие — следующий экран, двойное — сброс буферов SD,

@@ -31,8 +31,8 @@ setup()
 loop()
   webUiHandleClient()
   button state machine (single / double / long)
-  if ToyotaNumBytes > 0:
-      compute trip, total, since-reset values
+  if (takeObdSnapshot()):
+      compute trip, total, since-reset values from obdSnapshot
       update LPH / LPK
       drawScreenSelector()
   redraw every 500 ms even without new packets

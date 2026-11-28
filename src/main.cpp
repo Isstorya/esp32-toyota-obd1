@@ -38,6 +38,13 @@ volatile uint8_t ToyotaNumBytes = 0;
 volatile uint8_t ToyotaID = 0;
 volatile uint8_t ToyotaData[TOYOTA_MAX_BYTES] = {0};
 volatile uint16_t ToyotaFailBit = 0;
+
+// Снимок последнего пакета. Пишется только из loop() под критической секцией,
+// чтобы ISR не мог обновить массив посреди расчётов и отрисовки.
+uint8_t obdSnapshot[TOYOTA_MAX_BYTES] = {0};
+uint8_t obdSnapshotLen = 0;
+static portMUX_TYPE obdMux = portMUX_INITIALIZER_UNLOCKED;
+
 unsigned long t = 0;
 unsigned long lastObdUpdateMs = 0;
 
@@ -90,6 +97,7 @@ void IRAM_ATTR buttonISR();
 void ReadPreferences();
 void SavePreferences();
 void clearData();
+bool takeObdSnapshot();
 
 #if defined(INJECTOR_ENABLED)
 void IRAM_ATTR injectorISR();
@@ -209,6 +217,31 @@ void setup() {
   delay(1000);
 }
 
+// Копирует принятый ISR пакет в снимок и сбрасывает счётчик байт.
+// Вызывается только из loop(); критическая секция защищает от ISR на другом ядре.
+bool takeObdSnapshot() {
+  bool havePacket = false;
+
+  portENTER_CRITICAL(&obdMux);
+  uint8_t len = ToyotaNumBytes;
+  if (len > 0) {
+    if (len > TOYOTA_MAX_BYTES) len = TOYOTA_MAX_BYTES;
+    for (uint8_t i = 0; i < len; ++i) {
+      obdSnapshot[i] = ToyotaData[i];
+    }
+    // Хвост старого пакета не должен просачиваться в короткий новый пакет.
+    for (uint8_t i = len; i < TOYOTA_MAX_BYTES; ++i) {
+      obdSnapshot[i] = 0;
+    }
+    obdSnapshotLen = len;
+    ToyotaNumBytes = 0;
+    havePacket = true;
+  }
+  portEXIT_CRITICAL(&obdMux);
+
+  return havePacket;
+}
+
 void loop() {
   unsigned long new_t;
   unsigned int diff_t;
@@ -259,14 +292,14 @@ void loop() {
 #endif
 
   // Обработка данных OBD
-  if (ToyotaNumBytes > 0) {
+  if (takeObdSnapshot()) {
     new_t = millis();
     lastObdUpdateMs = new_t;
-    
+
     if (new_t > t) {
       diff_t = new_t - t;
 
-      cycle_obd_inj_dur = getOBDdata(OBD_RPM) / 60000.0 * Ncyl * Ninjection * 
+      cycle_obd_inj_dur = getOBDdata(OBD_RPM) / 60000.0 * Ncyl * Ninjection *
                           (float)diff_t * getOBDdata(OBD_INJ) / 2.0;
 
       current_run += (float)diff_t / 3600000.0 * getOBDdata(OBD_SPD);
@@ -308,7 +341,7 @@ void loop() {
       float speed = getOBDdata(OBD_SPD);
       float rpm = getOBDdata(OBD_RPM);
       float inj = getOBDdata(OBD_INJ);
-      
+
       // Литры в час: INJ(мс) * RPM * Ls(л/с) * (Ncyl * Ninjection * 30 / 1000)
       const float fuelFlowFactor = Ncyl * Ninjection * 0.03f;
       if (speed > 1) {
@@ -320,7 +353,6 @@ void loop() {
     }
 
     drawScreenSelector();
-    ToyotaNumBytes = 0;
   }
 
   // Обновляем экран по таймеру, даже если пакет OBD ещё не пришёл.
@@ -331,7 +363,7 @@ void loop() {
   }
 
 #if !defined(DEMO_MODE)
-  if (getOBDdata(OBD_SPD) == 0 && !flagNulSpeed) {
+  if (obdFieldValid(OBD_SPD) && getOBDdata(OBD_SPD) == 0 && !flagNulSpeed) {
     SavePreferences();
     flagNulSpeed = true;
   }
@@ -374,6 +406,7 @@ void updateDemoData() {
   const uint8_t speed = (uint8_t)(wave * 110.0f);
   const uint8_t rpm = (uint8_t)(35.0f + wave * 105.0f); // 875–3500 об/мин
 
+  portENTER_CRITICAL(&obdMux);
   ToyotaData[OBD_INJ] = (uint8_t)(16.0f + wave * 24.0f); // 2–5 мс
   ToyotaData[OBD_IGN] = (uint8_t)(95.0f + wave * 25.0f);
   ToyotaData[OBD_IAC] = (uint8_t)(60.0f + wave * 100.0f);
@@ -391,6 +424,7 @@ void updateDemoData() {
                     ((phase % 90 >= 45) ? (1U << 5) : 0);
 
   ToyotaNumBytes = 15;
+  portEXIT_CRITICAL(&obdMux);
 }
 #endif
 
@@ -429,7 +463,9 @@ void IRAM_ATTR obdChangeState() {
         
         if (bitpos == 0) {
           if ((BitCount > 4) && (state != MY_HIGH)) {
+            portENTER_CRITICAL_ISR(&obdMux);
             ToyotaFailBit = BitCount;
+            portEXIT_CRITICAL_ISR(&obdMux);
             InPacket = false;
             break;
           }
@@ -438,21 +474,26 @@ void IRAM_ATTR obdChangeState() {
           if (state == MY_LOW) EData[bytepos] |= 0x80;
         } else {
           if (state != MY_LOW) {
+            portENTER_CRITICAL_ISR(&obdMux);
             ToyotaFailBit = BitCount;
+            portEXIT_CRITICAL_ISR(&obdMux);
             InPacket = false;
             break;
           }
           if ((bitpos == 10) && ((bits > 1) || (bytepos == (TOYOTA_MAX_BYTES - 1)))) {
-            ToyotaNumBytes = 0;
+            portENTER_CRITICAL_ISR(&obdMux);
+            ToyotaFailBit = 0;
             ToyotaID = ID;
             for (uint16_t i = 0; i <= bytepos; i++) {
               ToyotaData[i] = EData[i];
             }
             ToyotaNumBytes = bytepos + 1;
+            portEXIT_CRITICAL_ISR(&obdMux);
             if (bits >= 16) {
               BitCount = 0;
             } else {
-              ToyotaFailBit = BitCount;
+              // Кадр уже принят; короткая пауза перед следующим пакетом —
+              // это не ошибка текущего кадра.
               InPacket = false;
             }
             break;
