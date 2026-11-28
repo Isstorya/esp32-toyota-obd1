@@ -33,6 +33,7 @@ bool wifiReady = false;
 // Глобальные переменные
 Preferences preferences;
 TFT_eSPI tft = TFT_eSPI();
+TFT_eSprite canvas = TFT_eSprite(&tft);
 
 // Кнопка переключения экранов
 volatile bool buttonPressed = false;
@@ -161,6 +162,9 @@ void setup() {
 
   // Веб-панель телефона работает через собственную Wi-Fi точку доступа ESP32.
   webUiBegin();
+  Serial.printf("Heap after web UI: free=%lu max=%lu\n",
+                (unsigned long)ESP.getFreeHeap(),
+                (unsigned long)ESP.getMaxAllocHeap());
 
   // Настройка пинов
   pinMode(LED_PIN, OUTPUT);
@@ -298,6 +302,7 @@ void loop() {
   static bool holdFeedback = false;
   static unsigned long lastHoldDraw = 0;
   static unsigned long ignoreClickUntil = 0;
+  static unsigned long lastScreenUpdate = 0;
   const unsigned long now = millis();
   const bool buttonDown = digitalRead(BUTTON_PIN) == LOW;
   const unsigned long pressTime = lastButtonTime;
@@ -335,6 +340,7 @@ void loop() {
     if (holdFeedback) {
       holdFeedback = false;
       drawScreenSelector();
+      lastScreenUpdate = millis();
     }
     portENTER_CRITICAL(&buttonMux);
     if (lastButtonTime == pressTime) {
@@ -353,6 +359,7 @@ void loop() {
       CurrentDisplayIDX++;
       if (CurrentDisplayIDX > 8) CurrentDisplayIDX = 1;
       drawScreenSelector();
+      lastScreenUpdate = millis();
     } else if (presses >= 2) {
 #if defined(SDCARD_ENABLED) && !defined(DEMO_MODE)
       if (sdReady) {
@@ -444,11 +451,11 @@ void loop() {
 
     if (!holdFeedback) {
       drawScreenSelector();
+      lastScreenUpdate = millis();
     }
   }
 
   // Обновляем экран по таймеру, даже если пакет OBD ещё не пришёл.
-  static unsigned long lastScreenUpdate = 0;
   if (!holdFeedback && millis() - lastScreenUpdate > 500) {  // Обновление каждые 500мс
     drawScreenSelector();
     lastScreenUpdate = millis();
@@ -529,7 +536,7 @@ void updateDemoData() {
                     ((phase % 90 >= 45) ? (1U << 5) : 0);
 
   ToyotaNumBytes = 15;
-  ToyotaPacketCount++;
+  ToyotaPacketCount = ToyotaPacketCount + 1;
   portEXIT_CRITICAL(&obdMux);
 }
 #endif
@@ -563,7 +570,7 @@ void IRAM_ATTR obdChangeState() {
     if (gap > 4096) {
       portENTER_CRITICAL_ISR(&obdMux);
       ToyotaFailBit = BitCount;
-      ToyotaErrorCount++;
+      ToyotaErrorCount = ToyotaErrorCount + 1;
       portEXIT_CRITICAL_ISR(&obdMux);
       InPacket = false;
       return;
@@ -583,7 +590,7 @@ void IRAM_ATTR obdChangeState() {
           if ((BitCount > 4) && (state != MY_HIGH)) {
             portENTER_CRITICAL_ISR(&obdMux);
             ToyotaFailBit = BitCount;
-            ToyotaErrorCount++;
+            ToyotaErrorCount = ToyotaErrorCount + 1;
             portEXIT_CRITICAL_ISR(&obdMux);
             InPacket = false;
             break;
@@ -595,7 +602,7 @@ void IRAM_ATTR obdChangeState() {
           if (state != MY_LOW) {
             portENTER_CRITICAL_ISR(&obdMux);
             ToyotaFailBit = BitCount;
-            ToyotaErrorCount++;
+            ToyotaErrorCount = ToyotaErrorCount + 1;
             portEXIT_CRITICAL_ISR(&obdMux);
             InPacket = false;
             break;
@@ -608,7 +615,7 @@ void IRAM_ATTR obdChangeState() {
               ToyotaData[i] = EData[i];
             }
             ToyotaNumBytes = bytepos + 1;
-            ToyotaPacketCount++;
+            ToyotaPacketCount = ToyotaPacketCount + 1;
             portEXIT_CRITICAL_ISR(&obdMux);
             if (bits >= 16) {
               BitCount = 0;
@@ -634,7 +641,7 @@ void IRAM_ATTR buttonISR() {
     portENTER_CRITICAL_ISR(&buttonMux);
     buttonPressed = true;
     if (currentTime - lastButtonTime < 300) {
-      buttonPressCount++;
+      buttonPressCount = buttonPressCount + 1;
     } else {
       buttonPressCount = 1;
     }
@@ -654,7 +661,7 @@ void IRAM_ATTR injectorISR() {
       if (duration > 500 && duration < 15000) {
         Injector_Open_Duration += duration * Ncyl;
         INJ_TIME = duration;
-        num_injection++;
+        num_injection = num_injection + 1;
       }
     }
   }
