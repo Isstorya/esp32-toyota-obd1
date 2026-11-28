@@ -5,8 +5,14 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WebServer.h>
+#include <esp_wifi.h>  // RSSI клиентов AP: в Arduino API его нет
 #include "config_tft.h"
 #include "obd_decoder.h"
+
+#if defined(SDCARD_ENABLED) && !defined(DEMO_MODE)
+#include <SD.h>
+extern bool sdReady;
+#endif
 
 extern unsigned long lastObdUpdateMs;
 extern bool wifiReady;
@@ -15,6 +21,8 @@ extern float trip_obd_avg_fuel_consumption;
 extern float current_run;
 extern float since_reset_run, since_reset_avg_speed;
 extern float since_reset_fuel_consumption, since_reset_avg_fuel_consumption;
+extern float total_run, total_obd_fuel_consumption;
+extern float total_obd_avg_fuel_consumption;
 extern unsigned long since_reset_time;
 extern volatile uint32_t ToyotaPacketCount, ToyotaErrorCount;
 extern volatile uint8_t ToyotaID;
@@ -65,6 +73,12 @@ static const char WEB_UI_HTML[] PROGMEM = R"WEBUI(
     <article class="card"><div class="label">Топливо</div><div class="value"><b id="sessionFuel">—</b><span>л</span></div></article>
     <article class="card"><div class="label">Средний расход</div><div class="value"><b id="sessionAvg">—</b><span>л/100</span></div></article>
   </section>
+  <div class="section">Всего</div>
+  <section class="grid compact">
+    <article class="card"><div class="label">Пробег</div><div class="value"><b id="totalKm">—</b><span>км</span></div></article>
+    <article class="card"><div class="label">Топливо</div><div class="value"><b id="totalFuel">—</b><span>л</span></div></article>
+    <article class="card"><div class="label">Средний расход</div><div class="value"><b id="totalAvg">—</b><span>л/100</span></div></article>
+  </section>
   <div class="section">Диагностика OBD</div>
   <section class="grid compact">
     <article class="card"><div class="label">Пакеты</div><div class="value"><b id="packets">—</b></div></article>
@@ -73,11 +87,21 @@ static const char WEB_UI_HTML[] PROGMEM = R"WEBUI(
     <article class="card"><div class="label">Возраст</div><div class="value"><b id="age">—</b><span>мс</span></div></article>
     <article class="card"><div class="label">Fail bit</div><div class="value"><b id="failBit">—</b></div></article>
   </section>
+  <div class="section">Система</div>
+  <section class="grid compact">
+    <article class="card"><div class="label">Uptime</div><div class="value"><b id="uptime">—</b><span id="uptimeUnit">ч</span></div></article>
+    <article class="card"><div class="label">Heap free</div><div class="value"><b id="heap">—</b><span>КБ</span></div></article>
+    <article class="card"><div class="label">Heap min</div><div class="value"><b id="heapMin">—</b><span>КБ</span></div></article>
+    <article class="card"><div class="label">Heap max alloc</div><div class="value"><b id="heapMax">—</b><span>КБ</span></div></article>
+    <article class="card"><div class="label">RSSI клиента</div><div class="value"><b id="rssi">—</b><span>dBm</span></div></article>
+    <article class="card"><div class="label">Wi-Fi клиенты</div><div class="value"><b id="clients">—</b></div></article>
+    <article class="card"><div class="label">SD свободно</div><div class="value"><b id="sdFree">—</b><span id="sdFreeUnit">ГБ</span></div></article>
+  </section>
   <footer class="footer"><span id="trip">Поездка: — км</span><span class="updated" id="updated">Ожидание данных ECU</span></footer>
 </main>
 <script>
 function put(id,v,d=0){document.getElementById(id).textContent=Number.isFinite(Number(v))?Number(v).toFixed(d):'—'}
-async function refresh(){try{const r=await fetch('/api/live',{cache:'no-store'});if(!r.ok)throw Error();const d=await r.json();const s=document.getElementById('status');s.className='status '+(d.connected?'online':'offline');document.getElementById('statusText').textContent=d.connected?'Данные ECU':'Нет связи с ECU';put('rpm',d.rpm);put('speed',d.speed);put('ect',d.ect);put('tps',d.tps,1);put('inj',d.inj,1);put('ign',d.ign,1);put('iac',d.iac,0);put('map',d.map,0);put('o2',d.o2,2);put('fuel',d.speed>1?d.lpk:d.lph,1);document.getElementById('fuelUnit').textContent=d.speed>1?'л/100 км':'л/ч';put('avg',d.avg,1);put('sessionKm',d.session_km,2);put('sessionTime',d.session_time_ms/3600000,1);put('sessionSpeed',d.session_speed,1);put('sessionFuel',d.session_fuel,2);put('sessionAvg',d.session_avg,1);put('packets',d.packets,0);put('errors',d.errors,0);document.getElementById('lastId').textContent=d.packets>0?'0x'+Number(d.last_id).toString(16).toUpperCase():'—';document.getElementById('age').textContent=d.age>=0?String(d.age):'—';document.getElementById('failBit').textContent=(d.packets>0||d.errors>0)?(d.fail_bit>0?String(d.fail_bit):'OK'):'—';document.getElementById('trip').textContent='Поездка: '+Number(d.trip).toFixed(2)+' км';document.getElementById('rpmBar').style.width=Math.max(0,Math.min(100,d.rpm/60))+'%';document.getElementById('updated').textContent=d.connected?'Обновлено сейчас':'Последний пакет: '+(d.age<0?'нет':(d.age/1000).toFixed(1)+' с назад')}catch(e){document.getElementById('status').className='status offline';document.getElementById('statusText').textContent='Нет Wi‑Fi-связи';document.getElementById('updated').textContent='Повтор подключения…'}}
+async function refresh(){try{const r=await fetch('/api/live',{cache:'no-store'});if(!r.ok)throw Error();const d=await r.json();const s=document.getElementById('status');s.className='status '+(d.connected?'online':'offline');document.getElementById('statusText').textContent=d.connected?'Данные ECU':'Нет связи с ECU';put('rpm',d.rpm);put('speed',d.speed);put('ect',d.ect);put('tps',d.tps,1);put('inj',d.inj,1);put('ign',d.ign,1);put('iac',d.iac,0);put('map',d.map,0);put('o2',d.o2,2);put('fuel',d.speed>1?d.lpk:d.lph,1);document.getElementById('fuelUnit').textContent=d.speed>1?'л/100 км':'л/ч';put('avg',d.avg,1);put('sessionKm',d.session_km,2);put('sessionTime',d.session_time_ms/3600000,1);put('sessionSpeed',d.session_speed,1);put('sessionFuel',d.session_fuel,2);put('sessionAvg',d.session_avg,1);put('totalKm',d.total_km,1);put('totalFuel',d.total_fuel,1);put('totalAvg',d.total_avg,1);put('packets',d.packets,0);put('errors',d.errors,0);document.getElementById('lastId').textContent=d.packets>0?'0x'+Number(d.last_id).toString(16).toUpperCase():'—';document.getElementById('age').textContent=d.age>=0?String(d.age):'—';document.getElementById('failBit').textContent=(d.packets>0||d.errors>0)?(d.fail_bit>0?String(d.fail_bit):'OK'):'—';const up=Number(d.uptime_s);if(Number.isFinite(up)){if(up>=3600){put('uptime',up/3600,1);document.getElementById('uptimeUnit').textContent='ч'}else{put('uptime',up/60,0);document.getElementById('uptimeUnit').textContent='мин'}}else{document.getElementById('uptime').textContent='—';document.getElementById('uptimeUnit').textContent='ч'};put('heap',d.heap_free/1024,0);put('heapMin',d.heap_min/1024,0);put('heapMax',d.heap_max_alloc/1024,0);document.getElementById('rssi').textContent=d.wifi_rssi<0?String(d.wifi_rssi):'—';put('clients',d.wifi_clients,0);const sf=Number(d.sd_free);if(Number(d.sd_total)>0&&Number.isFinite(sf)){if(sf<107374182){put('sdFree',sf/1048576,0);document.getElementById('sdFreeUnit').textContent='МБ'}else{put('sdFree',sf/1073741824,1);document.getElementById('sdFreeUnit').textContent='ГБ'}}else{document.getElementById('sdFree').textContent='—';document.getElementById('sdFreeUnit').textContent='ГБ'};document.getElementById('trip').textContent='Поездка: '+Number(d.trip).toFixed(2)+' км';document.getElementById('rpmBar').style.width=Math.max(0,Math.min(100,d.rpm/60))+'%';document.getElementById('updated').textContent=d.connected?'Обновлено сейчас':'Последний пакет: '+(d.age<0?'нет':(d.age/1000).toFixed(1)+' с назад')}catch(e){document.getElementById('status').className='status offline';document.getElementById('statusText').textContent='Нет Wi‑Fi-связи';document.getElementById('updated').textContent='Повтор подключения…'}}
 refresh();setInterval(refresh,800);
 </script></body></html>
 )WEBUI";
@@ -87,12 +111,61 @@ void handleLiveApi() {
   const long age = lastObdUpdateMs == 0 ? -1 : (long)(now - lastObdUpdateMs);
   const bool connected = age >= 0 && age < 3000;
 
-  char payload[640];
+  uint64_t sdTotal = 0;
+  uint64_t sdFree = 0;
+#if defined(SDCARD_ENABLED) && !defined(DEMO_MODE)
+  // f_getfree() может блокировать loop(), поэтому статистику SD обновляем
+  // не чаще раза в 10 с, а не на каждый запрос веб-панели.
+  static uint64_t cachedSdTotal = 0;
+  static uint64_t cachedSdFree = 0;
+  static unsigned long sdStatsMs = 0;
+  static bool sdStatsCached = false;
+  if (!sdReady) {
+    cachedSdTotal = 0;
+    cachedSdFree = 0;
+    sdStatsCached = false;
+  } else if (!sdStatsCached || millis() - sdStatsMs > 10000UL) {
+    const uint64_t total = SD.totalBytes();
+    if (total > 0) {
+      const uint64_t used = SD.usedBytes();
+      cachedSdTotal = total;
+      cachedSdFree = total > used ? total - used : 0;
+      sdStatsCached = true;
+    } else {
+      // Карта пока недоступна: держим нули до следующего окна, чтобы
+      // не опрашивать SD на каждом запросе панели.
+      cachedSdTotal = 0;
+      cachedSdFree = 0;
+      sdStatsCached = true;
+    }
+    sdStatsMs = millis();
+  }
+  sdTotal = cachedSdTotal;
+  sdFree = cachedSdFree;
+#endif
+
+  // WiFi.RSSI() в режиме AP всегда 0, поэтому берём RSSI клиента точки доступа.
+  int wifiRssi = 0;
+  unsigned int wifiClients = 0;
+  if (wifiReady) {
+    wifi_sta_list_t staList = {};
+    if (esp_wifi_ap_get_sta_list(&staList) == ESP_OK) {
+      wifiClients = (unsigned int)staList.num;
+      if (staList.num > 0) {
+        wifiRssi = (int)staList.sta[0].rssi;
+      }
+    }
+  }
+
+  char payload[768];
   const int payloadLen = snprintf(
       payload, sizeof(payload),
       "{\"connected\":%s,\"age\":%ld,\"rpm\":%.0f,\"speed\":%.0f,\"ect\":%.1f,\"tps\":%.1f,\"inj\":%.2f,\"ign\":%.1f,\"iac\":%.1f,\"map\":%.1f,\"o2\":%.2f,\"lph\":%.2f,\"lpk\":%.2f,\"avg\":%.2f,\"trip\":%.3f,"
       "\"session_km\":%.3f,\"session_time_ms\":%lu,\"session_speed\":%.1f,\"session_fuel\":%.3f,\"session_avg\":%.2f,"
-      "\"packets\":%lu,\"errors\":%lu,\"last_id\":%u,\"fail_bit\":%u}",
+      "\"total_km\":%.1f,\"total_fuel\":%.1f,\"total_avg\":%.1f,"
+      "\"packets\":%lu,\"errors\":%lu,\"last_id\":%u,\"fail_bit\":%u,"
+      "\"uptime_s\":%lu,\"heap_free\":%lu,\"heap_min\":%lu,\"heap_max_alloc\":%lu,"
+      "\"wifi_rssi\":%d,\"wifi_clients\":%u,\"sd_total\":%llu,\"sd_free\":%llu}",
       connected ? "true" : "false", age,
       getOBDdata(OBD_RPM), getOBDdata(OBD_SPD), getOBDdata(OBD_ECT),
       getOBDdata(OBD_TPS), getOBDdata(OBD_INJ), getOBDdata(OBD_IGN),
@@ -100,8 +173,13 @@ void handleLiveApi() {
       LPH, LPK, trip_obd_avg_fuel_consumption, current_run,
       since_reset_run, since_reset_time, since_reset_avg_speed,
       since_reset_fuel_consumption, since_reset_avg_fuel_consumption,
+      total_run, total_obd_fuel_consumption, total_obd_avg_fuel_consumption,
       (unsigned long)ToyotaPacketCount, (unsigned long)ToyotaErrorCount,
-      (unsigned int)ToyotaID, (unsigned int)ToyotaFailBit);
+      (unsigned int)ToyotaID, (unsigned int)ToyotaFailBit,
+      (unsigned long)(millis() / 1000UL), (unsigned long)ESP.getFreeHeap(),
+      (unsigned long)ESP.getMinFreeHeap(), (unsigned long)ESP.getMaxAllocHeap(),
+      wifiRssi, wifiClients, (unsigned long long)sdTotal,
+      (unsigned long long)sdFree);
 
   if (payloadLen < 0 || payloadLen >= (int)sizeof(payload)) {
     Serial.println("JSON payload truncated");
