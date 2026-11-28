@@ -1,3 +1,7 @@
+> [!NOTE]
+> Это архивное руководство ранней TFT-версии для Arduino IDE. Актуальная
+> сборка — PlatformIO, см. [`docs/quickstart.md`](../../quickstart.md).
+
 # 🎨 Toyota OBD1 Scanner - TFT версия 128x160 + SD карта
 
 **Цветной дисплей + логирование на SD карту**

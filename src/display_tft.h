@@ -22,7 +22,7 @@ extern bool LoggingOn;
 // Инициализация дисплея
 void initDisplay() {
   tft.init();
-  tft.setRotation(TFT_ROTATION);  // 1 = горизонтально (160x128)
+  tft.setRotation(TFT_ROTATION);  // 0 = портрет 128x160
   tft.fillScreen(COLOR_BG);
   
   // Настройка подсветки (если используется)
@@ -190,11 +190,11 @@ void DrawTotalFuelConsumption() {
   
   if (LoggingOn) {
     tft.setTextColor(COLOR_ERROR, COLOR_BG);
-    tft.setCursor(140, 5);
+    tft.setCursor(100, 5);
     tft.print("REC");
   }
   
-  tft.drawLine(0, 18, 160, 18, COLOR_GRAY);
+  tft.drawLine(0, 18, 128, 18, COLOR_GRAY);
   
   // Общее потребление
   drawParameter(5, 25, "Total fuel:", total_obd_fuel_consumption, "L", COLOR_VALUE);
@@ -217,11 +217,11 @@ void drawTimeDistance() {
   
   if (LoggingOn) {
     tft.setTextColor(COLOR_ERROR, COLOR_BG);
-    tft.setCursor(140, 5);
+    tft.setCursor(100, 5);
     tft.print("REC");
   }
   
-  tft.drawLine(0, 18, 160, 18, COLOR_GRAY);
+  tft.drawLine(0, 18, 128, 18, COLOR_GRAY);
   
   // Текущий пробег
   drawParameter(5, 25, "Trip dist:", current_run, "km", COLOR_VALUE);
@@ -244,11 +244,11 @@ void drawAllData() {
   
   if (LoggingOn) {
     tft.setTextColor(COLOR_ERROR, COLOR_BG);
-    tft.setCursor(140, 5);
+    tft.setCursor(100, 5);
     tft.print("REC");
   }
   
-  tft.drawLine(0, 18, 160, 18, COLOR_GRAY);
+  tft.drawLine(0, 18, 128, 18, COLOR_GRAY);
   
   int y = 22;
   int spacing = 16;
@@ -338,11 +338,11 @@ void drawExtraData() {
   
   if (LoggingOn) {
     tft.setTextColor(COLOR_ERROR, COLOR_BG);
-    tft.setCursor(140, 5);
+    tft.setCursor(100, 5);
     tft.print("REC");
   }
   
-  tft.drawLine(0, 18, 160, 18, COLOR_GRAY);
+  tft.drawLine(0, 18, 128, 18, COLOR_GRAY);
   
   int y = 25;
   int spacing = 13;
@@ -355,9 +355,9 @@ void drawExtraData() {
     
     // Индикатор
     if (active) {
-      tft.fillCircle(150, y + 3, 4, COLOR_VALUE);  // Зеленая точка
+      tft.fillCircle(120, y + 3, 4, COLOR_VALUE);  // Зеленая точка
     } else {
-      tft.drawCircle(150, y + 3, 4, COLOR_GRAY);   // Серый круг
+      tft.drawCircle(120, y + 3, 4, COLOR_GRAY);   // Серый круг
     }
     
     y += spacing;
@@ -404,11 +404,11 @@ void drawGraphScreen() {
   
   if (LoggingOn) {
     tft.setTextColor(COLOR_ERROR, COLOR_BG);
-    tft.setCursor(140, 5);
+    tft.setCursor(100, 5);
     tft.print("REC");
   }
   
-  tft.drawLine(0, 18, 160, 18, COLOR_GRAY);
+  tft.drawLine(0, 18, 128, 18, COLOR_GRAY);
   
   // Текущее значение
   tft.setTextColor(COLOR_VALUE, COLOR_BG);

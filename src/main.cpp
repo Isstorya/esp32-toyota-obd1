@@ -309,10 +309,12 @@ void loop() {
       float rpm = getOBDdata(OBD_RPM);
       float inj = getOBDdata(OBD_INJ);
       
+      // Литры в час: INJ(мс) * RPM * Ls(л/с) * (Ncyl * Ninjection * 30 / 1000)
+      const float fuelFlowFactor = Ncyl * Ninjection * 0.03f;
       if (speed > 1) {
-        LPK = 100.0 / speed * (inj * rpm * Ls * 0.18);
+        LPK = 100.0 / speed * (inj * rpm * Ls * fuelFlowFactor);
       }
-      LPH = inj * rpm * Ls * 0.18;
+      LPH = inj * rpm * Ls * fuelFlowFactor;
 
       t = new_t;
     }
