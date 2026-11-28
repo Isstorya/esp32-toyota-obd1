@@ -27,6 +27,7 @@ extern float current_consumption_inj;
 extern bool LoggingOn;
 extern bool sdFault;
 extern bool sdMissing;
+extern bool wifiReady;
 
 // Инициализация дисплея
 void initDisplay() {
@@ -88,21 +89,80 @@ void drawParameter(int x, int y, const char* label, float value, const char* uni
   tft.print(unit);
 }
 
-// Статус SD в правом верхнем углу: запись идёт или произошла ошибка.
-void drawStorageStatus() {
+// Индикатор удержания кнопки для сброса.
+void drawHoldProgress(uint8_t percent) {
+  static bool frameDrawn = false;
+  if (percent > 100) percent = 100;
+  if (percent == 0) frameDrawn = false;
+
+  if (!frameDrawn) {
+    tft.fillRect(14, 58, 100, 34, COLOR_BG);
+    tft.drawRect(14, 58, 100, 34, COLOR_WARN);
+    tft.setTextColor(COLOR_WARN, COLOR_BG);
+    tft.setTextSize(1);
+    tft.setCursor(22, 64);
+    tft.print("HOLD TO RESET");
+    tft.drawRect(20, 78, 88, 6, COLOR_GRAY);
+    frameDrawn = true;
+  }
+
+  const int width = (84 * percent) / 100;
+  tft.fillRect(22, 80, 84, 2, COLOR_BG);
+  if (width > 0) {
+    tft.fillRect(22, 80, width, 2, COLOR_ERROR);
+  }
+}
+
+// Нижняя строка статуса: SD, точка доступа, ECU и возраст пакета.
+void drawStatusBar() {
+  tft.drawLine(0, 147, 128, 147, COLOR_GRAY);
   tft.setTextSize(1);
+
+#if defined(DEMO_MODE)
+  tft.setTextColor(COLOR_GRAY, COLOR_BG);
+  tft.setCursor(2, 150);
+  tft.print("DEMO");
+#else
   if (sdFault) {
     tft.setTextColor(COLOR_ERROR, COLOR_BG);
-    tft.setCursor(90, 5);
+    tft.setCursor(2, 150);
     tft.print("SD ERR");
   } else if (sdMissing) {
     tft.setTextColor(COLOR_WARN, COLOR_BG);
-    tft.setCursor(96, 5);
+    tft.setCursor(2, 150);
     tft.print("NO SD");
-  } else if (LoggingOn) {
-    tft.setTextColor(COLOR_ERROR, COLOR_BG);
-    tft.setCursor(100, 5);
-    tft.print("REC");
+  } else {
+    tft.setTextColor(LoggingOn ? COLOR_VALUE : COLOR_GRAY, COLOR_BG);
+    tft.setCursor(2, 150);
+    tft.print("SD");
+  }
+#endif
+
+  tft.setTextColor(wifiReady ? COLOR_VALUE : COLOR_ERROR, COLOR_BG);
+  tft.setCursor(42, 150);
+  tft.print(wifiReady ? "AP" : "AP!");
+
+  const bool obdLive = lastObdUpdateMs != 0 &&
+                       (millis() - lastObdUpdateMs) < 3000;
+  tft.setTextColor(obdLive ? COLOR_VALUE : COLOR_ERROR, COLOR_BG);
+  tft.setCursor(66, 150);
+  tft.print(obdLive ? "ECU" : "ECU!");
+
+  tft.setTextColor(COLOR_TEXT, COLOR_BG);
+  tft.setCursor(96, 150);
+  if (lastObdUpdateMs == 0) {
+    tft.print("--");
+  } else {
+    const unsigned long ageMs = millis() - lastObdUpdateMs;
+    if (ageMs < 10000) {
+      tft.print(ageMs / 1000.0, 1);
+      tft.print("s");
+    } else {
+      unsigned long ageSec = ageMs / 1000;
+      if (ageSec > 9999) ageSec = 9999;
+      tft.print(ageSec);
+      tft.print("s");
+    }
   }
 }
 
@@ -129,6 +189,7 @@ void drawScreenSelector() {
     case 8: drawDiagnostics(); break;
     default: CurrentDisplayIDX = 1;
   }
+  drawStatusBar();
 }
 
 // ЭКРАН 1: Текущий расход топлива (для 128x160 вертикально)
@@ -141,7 +202,6 @@ void DrawCurrentFuelConsumption() {
   tft.setCursor(5, 5);
   tft.print("CURRENT TRIP");
   
-  drawStorageStatus();
   
   // Разделитель
   tft.drawLine(0, 18, 128, 18, COLOR_GRAY);
@@ -173,7 +233,7 @@ void DrawCurrentFuelConsumption() {
   // Мгновенный расход
   tft.setTextColor(COLOR_TEXT, COLOR_BG);
   tft.setTextSize(1);
-  tft.setCursor(10, 115);
+  tft.setCursor(10, 110);
   if (speed > 1) {
     tft.print("L/100km:");
   } else {
@@ -182,7 +242,7 @@ void DrawCurrentFuelConsumption() {
   
   tft.setTextColor(COLOR_VALUE, COLOR_BG);
   tft.setTextSize(2);
-  tft.setCursor(10, 127);
+  tft.setCursor(10, 120);
   if (speed > 1 && LPK < 99.9) {
     tft.print(LPK, 1);
   } else {
@@ -192,11 +252,11 @@ void DrawCurrentFuelConsumption() {
   // Средний расход
   tft.setTextColor(COLOR_TEXT, COLOR_BG);
   tft.setTextSize(1);
-  tft.setCursor(10, 145);
+  tft.setCursor(10, 137);
   tft.print("Avg:");
   
   tft.setTextColor(COLOR_WARN, COLOR_BG);
-  tft.setCursor(40, 145);
+  tft.setCursor(40, 137);
   if (trip_obd_avg_fuel_consumption < 99.9) {
     tft.print(trip_obd_avg_fuel_consumption, 1);
   } else {
@@ -215,7 +275,6 @@ void DrawTotalFuelConsumption() {
   tft.setCursor(5, 5);
   tft.print("TOTAL STATS");
   
-  drawStorageStatus();
   
   tft.drawLine(0, 18, 128, 18, COLOR_GRAY);
   
@@ -238,7 +297,6 @@ void drawTimeDistance() {
   tft.setCursor(5, 5);
   tft.print("TRIP INFO");
   
-  drawStorageStatus();
   
   tft.drawLine(0, 18, 128, 18, COLOR_GRAY);
   
@@ -261,7 +319,6 @@ void drawAllData() {
   tft.setCursor(5, 5);
   tft.print("ENGINE DATA");
   
-  drawStorageStatus();
   
   tft.drawLine(0, 18, 128, 18, COLOR_GRAY);
   
@@ -351,7 +408,6 @@ void drawExtraData() {
   tft.setCursor(5, 5);
   tft.print("SYSTEM FLAGS");
   
-  drawStorageStatus();
   
   tft.drawLine(0, 18, 128, 18, COLOR_GRAY);
   
@@ -413,7 +469,6 @@ void drawGraphScreen() {
   tft.setCursor(5, 5);
   tft.print("RPM GRAPH");
   
-  drawStorageStatus();
   
   tft.drawLine(0, 18, 128, 18, COLOR_GRAY);
   
@@ -472,7 +527,6 @@ void drawPeriod() {
   tft.setCursor(5, 5);
   tft.print("SINCE RESET");
 
-  drawStorageStatus();
   tft.drawLine(0, 18, 128, 18, COLOR_GRAY);
 
   drawPeriodRow(24, "Distance", since_reset_run, 1, "km");
@@ -502,7 +556,6 @@ void drawDiagnostics() {
   tft.setCursor(5, 5);
   tft.print("OBD STATUS");
 
-  drawStorageStatus();
   tft.drawLine(0, 18, 128, 18, COLOR_GRAY);
 
   drawDiagRow(24, "Packets:", (unsigned long)ToyotaPacketCount);

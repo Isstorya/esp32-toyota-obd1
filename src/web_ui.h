@@ -9,6 +9,7 @@
 #include "obd_decoder.h"
 
 extern unsigned long lastObdUpdateMs;
+extern bool wifiReady;
 extern float LPK, LPH;
 extern float trip_obd_avg_fuel_consumption;
 extern float current_run;
@@ -117,6 +118,7 @@ void webUiBegin() {
   WiFi.mode(WIFI_AP);
   WiFi.setSleep(false);
   const bool started = WiFi.softAP(WIFI_AP_SSID, WIFI_AP_PASSWORD, WIFI_AP_CHANNEL, false, 2);
+  wifiReady = started;
 
   webServer.on("/", HTTP_GET, []() {
     webServer.send_P(200, "text/html; charset=utf-8", WEB_UI_HTML);

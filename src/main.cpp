@@ -28,6 +28,7 @@ bool sdReady = false;
 bool LoggingOn = false;
 bool sdFault = false;
 bool sdMissing = false;
+bool wifiReady = false;
 
 // Глобальные переменные
 Preferences preferences;
@@ -37,6 +38,7 @@ TFT_eSPI tft = TFT_eSPI();
 volatile bool buttonPressed = false;
 volatile unsigned long lastButtonTime = 0;
 volatile int buttonPressCount = 0;
+static portMUX_TYPE buttonMux = portMUX_INITIALIZER_UNLOCKED;
 
 // Данные OBD
 volatile uint8_t ToyotaNumBytes = 0;
@@ -105,6 +107,8 @@ void ReadPreferences();
 void SavePreferences();
 void clearData();
 bool takeObdSnapshot();
+int takeButtonPressCount();
+void clearButtonPressCount();
 
 #if defined(INJECTOR_ENABLED)
 void IRAM_ATTR injectorISR();
@@ -266,6 +270,20 @@ bool takeObdSnapshot() {
   return havePacket;
 }
 
+int takeButtonPressCount() {
+  portENTER_CRITICAL(&buttonMux);
+  const int count = buttonPressCount;
+  buttonPressCount = 0;
+  portEXIT_CRITICAL(&buttonMux);
+  return count;
+}
+
+void clearButtonPressCount() {
+  portENTER_CRITICAL(&buttonMux);
+  buttonPressCount = 0;
+  portEXIT_CRITICAL(&buttonMux);
+}
+
 void loop() {
   unsigned long new_t;
   unsigned int diff_t;
@@ -274,23 +292,65 @@ void loop() {
 
   // Ждём окончания окна двойного нажатия, затем обрабатываем действие.
   static bool longPressHandled = false;
+  static bool holdFeedback = false;
+  static unsigned long lastHoldDraw = 0;
+  static unsigned long ignoreClickUntil = 0;
   const unsigned long now = millis();
-  if (digitalRead(BUTTON_PIN) == LOW && !longPressHandled &&
-      now - lastButtonTime >= 2000) {
-    clearData();
-    buttonPressCount = 0;
-    longPressHandled = true;
+  const bool buttonDown = digitalRead(BUTTON_PIN) == LOW;
+  const unsigned long pressTime = lastButtonTime;
+  const bool pressActive = buttonPressed && pressTime != 0;
+  const unsigned long holdMs = now - pressTime;
+
+  if (buttonDown && pressActive && !longPressHandled) {
+    if (holdMs >= 500) {
+      // Долгое удержание больше не считается одиночным нажатием.
+      clearButtonPressCount();
+      if (!holdFeedback) {
+        holdFeedback = true;
+        lastHoldDraw = now;
+        drawHoldProgress(0);
+      }
+
+      if (holdMs >= 2000) {
+        holdFeedback = false;
+        clearData();
+        clearButtonPressCount();
+        longPressHandled = true;
+        ignoreClickUntil = millis() + 500;
+      } else if (now - lastHoldDraw >= 100) {
+        int percent = (int)((holdMs * 100) / 2000);
+        drawHoldProgress(percent > 100 ? 100 : percent);
+        lastHoldDraw = now;
+      }
+    }
   }
-  if (digitalRead(BUTTON_PIN) == HIGH) {
+
+  if (!buttonDown) {
+    if (holdMs >= 500 || longPressHandled) {
+      clearButtonPressCount();
+    }
+    if (holdFeedback) {
+      holdFeedback = false;
+      drawScreenSelector();
+    }
+    portENTER_CRITICAL(&buttonMux);
+    if (lastButtonTime == pressTime) {
+      buttonPressed = false;
+    }
+    portEXIT_CRITICAL(&buttonMux);
     longPressHandled = false;
   }
 
-  if (buttonPressCount > 0 && now - lastButtonTime > 350) {
-    if (buttonPressCount == 1) {
+  if (now < ignoreClickUntil) {
+    clearButtonPressCount();
+  } else if (!buttonDown && lastButtonTime != 0 &&
+             now - lastButtonTime > 350) {
+    const int presses = takeButtonPressCount();
+    if (presses == 1) {
       CurrentDisplayIDX++;
       if (CurrentDisplayIDX > 8) CurrentDisplayIDX = 1;
       drawScreenSelector();
-    } else if (buttonPressCount >= 2) {
+    } else if (presses >= 2) {
 #if defined(SDCARD_ENABLED) && !defined(DEMO_MODE)
       if (sdReady) {
         if (flushLogFiles()) {
@@ -301,8 +361,6 @@ void loop() {
       }
 #endif
     }
-    buttonPressCount = 0;
-    buttonPressed = false;
   }
 
 #if defined(DEMO_MODE)
@@ -381,12 +439,14 @@ void loop() {
       t = new_t;
     }
 
-    drawScreenSelector();
+    if (!holdFeedback) {
+      drawScreenSelector();
+    }
   }
 
   // Обновляем экран по таймеру, даже если пакет OBD ещё не пришёл.
   static unsigned long lastScreenUpdate = 0;
-  if (millis() - lastScreenUpdate > 500) {  // Обновление каждые 500мс
+  if (!holdFeedback && millis() - lastScreenUpdate > 500) {  // Обновление каждые 500мс
     drawScreenSelector();
     lastScreenUpdate = millis();
   }
@@ -565,8 +625,9 @@ void IRAM_ATTR obdChangeState() {
 
 // Прерывание кнопки
 void IRAM_ATTR buttonISR() {
-  unsigned long currentTime = millis();
+  const unsigned long currentTime = millis();
   if (currentTime - lastButtonTime > 50) {
+    portENTER_CRITICAL_ISR(&buttonMux);
     buttonPressed = true;
     if (currentTime - lastButtonTime < 300) {
       buttonPressCount++;
@@ -574,6 +635,7 @@ void IRAM_ATTR buttonISR() {
       buttonPressCount = 1;
     }
     lastButtonTime = currentTime;
+    portEXIT_CRITICAL_ISR(&buttonMux);
   }
 }
 
